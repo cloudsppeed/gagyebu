@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "scope": "./",
+  "start_url": "./",
+  "lang": "ko",
+  "name": "가계부",
+  "short_name": "가계부",
+  "display": "standalone",
+  "theme_color": "#f5f9f7",
+  "background_color": "#f5f9f7",
+  "icons": [
+    {"src":"./card-dark-192.png","type":"image/png","sizes":"192x192"},
+    {"src":"./card-dark-512.png","type":"image/png","sizes":"512x512"}
+  ]
+}
