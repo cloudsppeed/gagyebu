@@ -34,8 +34,8 @@ const LedgerStore=(()=>{
     });
   }
   const unpack=async(record,key)=>decode(await crypto.subtle.decrypt(parameters(record.iv),key,record.box));
-  function command(text,c,at=stamp()){
-    const r=JSON.parse(runBook(text,JSON.stringify(c),at));
+  function command(text,c,at=stamp(),entries){
+    const r=JSON.parse(runBook(text,JSON.stringify(c),at,entries));
     if(r.error)fail(r.error);
     return r;
   }
@@ -84,84 +84,21 @@ const LedgerStore=(()=>{
       return snapshot;
     }
   }
-  // Keep web-only deduplication metadata alongside the portable review inbox.
-  // A cancelled or partial backup import must not mark missing notices as read.
-  async function run(c){
+  async function run(c,entries){
     await open();
-    const result=command(raw,c);
-    if(c.op==='backup'){
-      if(((await load()).now?.id??null)!==revision)fail(conflict);
-      const backup=JSON.parse(result.result);
-      backup.review4.received=raw?JSON.parse(raw).received||[]:[];
-      result.result=JSON.stringify(backup);
-    }else if(c.op==='stage'&&c.kind==='backup'){
-      const input=JSON.parse(c.text.replace(/^\uFEFF/,''));
-      const received=(input.db||input).review4?.received;
-      if(received!==undefined){
-        if(!Array.isArray(received)||received.some(v=>typeof v!=='string'||!/^([a-f0-9]{64}):[1-9]\d{0,4}$/.test(v)))fail('알림 처리 기록이 손상됐어요. 원본 백업을 확인하세요.');
-        const state=JSON.parse(result.raw);
-        state.draft.received=received;
-        result.raw=JSON.stringify(state);
-      }
-    }else if(c.op==='apply'){
-      const draft=JSON.parse(raw).draft;
-      if(draft.received?.length&&draft.items.every(i=>i.selected)){
-        const state=JSON.parse(result.raw);
-        state.received=[...new Set([...(state.received||[]),...draft.received])];
-        result.raw=JSON.stringify(state);
-      }
-    }
+    const result=command(raw,c,stamp(),entries);
+    if(c.op==='backup'&&((await load()).now?.id??null)!==revision)fail(conflict);
     if(result.raw)await save(result.raw);
     return result;
   }
-  // The automation wraps the existing source and text in a timestamped block.
-  // A missing delimiter or corrupt date cannot silently post a transaction today.
-  function blocks(text){
-    if(text.length>3000000)fail('알림 파일을 300만 자 이하로 나누어 주세요.');
-    const entries=[];
-    let body=null,at;
-    const invalid=()=>fail('알림 형식을 확인해 주세요. 첫 줄은 #가계부와 날짜·시각, 마지막 줄은 #끝이에요. 이번 파일은 반영하지 않았어요.');
-    for(const line of text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n')){
-      if(!body&&!line.trim())continue;
-      if(line.trim().startsWith('#가계부')){
-        if(body)invalid();
-        const match=line.trim().match(/^#가계부\s+(20\d\d-\d\d-\d\d)[ T]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
-        if(!match||!Book.validDate(match[1])||match[1]>stamp().slice(0,10))invalid();
-        at=match[1]+' '+match.slice(2).join(':');body=[];
-      }else if(!body)invalid();
-      else if(line.trim()==='#끝'){
-        const text=body.join('\n').trim();
-        if(!/^(자동통장|자동신한|자동BC)(?:\n|$)/.test(text))invalid();
-        entries.push({at,text});body=null;
-      }else body.push(line);
-    }
-    if(body||!entries.length)invalid();
-    if(entries.length>10000)fail('알림을 1만 건 이하로 나누어 주세요.');
-    return entries;
-  }
+  const blocks=text=>noticeBlocks(text,stamp().slice(0,10));
   async function notices(text,month){
-    await open();
-    const records=blocks(text),state=raw?validate(JSON.parse(raw)):emptyState();
-    const seen=new Set(state.received||[]),repeats=new Map();
-    const counts={'저장 완료':0,'검토 대기':0,'미인식':0,'연결 확인':0};
-    let fresh=0;
-    for(const {at,text} of records){
-      const key=await hash(utf8.encode(at+'\n'+text));
-      const n=(repeats.get(key)||0)+1;repeats.set(key,n);
-      const fingerprint=key+':'+n;
-      if(seen.has(fingerprint))continue;
-      seen.add(fingerprint);fresh++;
-      const status=notice(state,text,at,utf8.encode(text).length>8192);
-      counts[status]++;
+    const entries=blocks(text);
+    for(const e of entries){
+      e.signature={key:await hash(utf8.encode(e.at+'\n'+e.text)),bytes:utf8.encode(e.text).length};
     }
-    if(fresh){
-      state.received=[...seen];state.version++;refreshDraft(state);validate(state);
-    }
-    const next=fresh?JSON.stringify(state):raw;
-    const result=command(next,{op:'read',month});
-    if(fresh)await save(next);
-    result.message=fresh?Object.entries(counts).filter(([,count])=>count).map(([name,count])=>name+' '+count+'건').join(' · '):'이미 확인한 알림이에요. 추가 0건';
-    result.message+=' · 장부 '+amountText(result.view.summary.balance);
+    const result=await run({op:'noticeFile',month},entries);
+    result.message=(result.message||'이미 확인한 알림이에요. 추가 0건')+' · 장부 '+amountText(result.view.summary.balance);
     return result;
   }
   // Frames never enter navigation, request parameters, persistent storage or logs.

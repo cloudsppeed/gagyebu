@@ -13,15 +13,21 @@ const amountText = n => n===null ? '시작 잔액 미설정' : String(n).replace
 const stop = message => { throw new Error(message) };
 const duplicateMsg = '같은 날짜와 금액의 거래가 있어요. 거래 내역에서 별도 건인지 확인해 주세요.';
 const emptyState = () => ({schema:1,version:0,db:Book.blank(),waiting:[],events:[],missed:0,draft:null,notify:false});
+function checkReceived(keys){
+  need(Array.isArray(keys)&&keys.every(v=>typeof v==='string'&&/^[a-f0-9]{64}:[1-9]\d{0,4}$/.test(v)),
+    '알림 처리 기록이 손상됐어요. 원본 백업을 확인하세요.');
+}
 function validate(state) {
   need(state.schema===1 && Number.isSafeInteger(state.version) && state.version>=0 && typeof state.notify==='boolean');
   state.db=Book.checked(state.db);
+  if(state.received!==undefined)checkReceived(state.received);
   need(Number.isSafeInteger(state.missed) && state.missed>=0 && Array.isArray(state.events) && Array.isArray(state.waiting));
   const ids=new Set(state.db.rows.map(t=>t.id));
   for(const r of state.waiting){
     need(Book.validRow(r)&&!ids.has(r.id)&&typeof r.warn==='string');ids.add(r.id);
   }
   if(state.draft){
+    if(state.draft.received!==undefined)checkReceived(state.draft.received);
     need(typeof state.draft.id==='string' && Array.isArray(state.draft.items));
     for(const item of state.draft.items) need(Book.validRow(item.row)&&typeof item.selected==='boolean');
     if(state.draft.settings)Book.checked({...state.draft.settings,rows:[]});
@@ -72,11 +78,56 @@ function notice(state,text,at,oversized=false){
   state.events.unshift(event);state.events.length=Math.min(90,state.events.length);
   return event.status;
 }
+// Shortcuts appends a complete, dated block per notification. Validate the entire
+// snapshot before posting anything, including when a writer is still appending.
+function noticeBlocks(text,day){
+  need(text.length<=3000000,'알림 파일을 300만 자 이하로 나누어 주세요.');
+  const entries=[];
+  let body=null,at;
+  const invalid=()=>stop('알림 형식을 확인해 주세요. 첫 줄은 #가계부와 날짜·시각, 마지막 줄은 #끝이에요. 이번 파일은 반영하지 않았어요.');
+  for(const line of text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n')){
+    if(!body&&!line.trim())continue;
+    if(line.trim().startsWith('#가계부')){
+      if(body)invalid();
+      const match=line.trim().match(/^#가계부\s+(20\d\d-\d\d-\d\d)[ T]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
+      if(!match||!Book.validDate(match[1])||match[1]>day)invalid();
+      at=match[1]+' '+match.slice(2).join(':');body=[];
+    }else if(!body)invalid();
+    else if(line.trim()==='#끝'){
+      const text=body.join('\n').trim();
+      if(!/^(자동통장|자동신한|자동BC)(?:\n|$)/.test(text))invalid();
+      entries.push({at,text});body=null;
+      need(entries.length<=10000,'알림을 1만 건 이하로 나누어 주세요.');
+    }else body.push(line);
+  }
+  if(body||!entries.length)invalid();
+  return entries;
+}
+// Same fingerprint on both devices: SHA-256(UTF-8(timestamp + LF + body))
+// plus the occurrence number, even when two notifications share a second.
+function postNotices(state,entries){
+  const seen=new Set(state.received||[]),repeats=new Map();
+  const counts={'저장 완료':0,'검토 대기':0,'미인식':0,'연결 확인':0};
+  let fresh=0;
+  for(const {at,text,signature} of entries){
+    // WebCrypto runs asynchronously before this command; JavaScriptCore uses CryptoKit.
+    const {key,bytes}=signature||globalThis.noticeSignature(at,text);
+    need(/^[a-f0-9]{64}$/.test(key)&&Number.isSafeInteger(bytes)&&bytes>=0);
+    const n=(repeats.get(key)||0)+1;repeats.set(key,n);
+    const fingerprint=key+':'+n;
+    if(seen.has(fingerprint))continue;
+    seen.add(fingerprint);fresh++;
+    counts[notice(state,text,at,bytes>8192)]++;
+  }
+  if(!fresh)return '';
+  state.received=[...seen];
+  return Object.entries(counts).filter(([,count])=>count).map(([name,count])=>name+' '+count+'건').join(' · ');
+}
 function backup(input){
   const source=input.db||input, db=Book.checked(source), pending=source.review4 || input.pending || {};
   const waiting=pending.rows??[], missed=pending.missed??0;
   need(Array.isArray(waiting)&&waiting.every(Book.validRow)&&Number.isSafeInteger(missed)&&missed>=0);
-  return {rows:db.rows,waiting,missed,settings:{format:'hanoon-1',months:db.months,rules:db.rules,reference:db.reference}};
+  return {rows:db.rows,waiting,missed,received:pending.received,settings:{format:'hanoon-1',months:db.months,rules:db.rules,reference:db.reference}};
 }
 function makeDraft(state,cmd,day){
   need(!state.draft,'먼저 검토 중인 가져오기를 저장하거나 비워 주세요.');
@@ -94,6 +145,9 @@ function makeDraft(state,cmd,day){
     need(incoming.rows.length,'읽을 거래가 없어요. 날짜·거래처·금액이나 입출금 방향을 확인해 주세요.');
   }
   const draft={id:Book.uid(),kind:cmd.kind,items:[],matched:0,skipped,missed:incoming.missed,settings:incoming.settings};
+  if(cmd.kind==='backup'&&incoming.received!==undefined){
+    checkReceived(incoming.received);draft.received=incoming.received;
+  }
   const existing=[...db.rows,...state.waiting], ids=new Map(existing.map(t=>[t.id,t]));
   // Reconcile the closing credits and the next month's debits even when they
   // occur under different receipt IDs. Never infer ownership just from a name.
@@ -166,6 +220,10 @@ function applyDraft(state,auto){
     need(db.months[draft.carry]?.open!==undefined && Book.summary(db,Book.shift(draft.carry,-1)).balance!==null,'이월할 전달 잔액이 없어요.');
     delete db.months[draft.carry].open;
   }
+  // A cancelled or partial restore must not consume notifications for omitted rows.
+  if(draft.received?.length&&draft.items.every(i=>i.selected)){
+    state.received=[...new Set([...(state.received||[]),...draft.received])];
+  }
   state.missed=Math.max(state.missed,draft.missed);state.draft=null;
   return `거래 ${added}건 추가`+(linked?` · ${linked}건 연결`:'')+(queued?` · ${queued}건 대기`:'')+(auto?' · 자동 이월':'');
 }
@@ -200,7 +258,7 @@ function draftView(state,month){
     canCarry=true;delete preview.db.months[d.carry].open;
     carryBalance=Book.summary(preview.db,month).balance;
   }
-  return {...d,settings:undefined,canCarry,carryBalance,issue,balance:base.balance,count:preview.db.rows.length};
+  return {...d,settings:undefined,received:undefined,canCarry,carryBalance,issue,balance:base.balance,count:preview.db.rows.length};
 }
 function view(state,m){
   const db=state.db;
@@ -237,7 +295,7 @@ function saveRow(state,c,day){
   return (index<0?'저장':'수정')+' 완료 · '+m+' '+Book.sources[t.source]+' · '+
     (t.source==='bank'?amountText(s.balance):t.source==='mom'?'한도 남음 '+amountText(s.remaining):t.source==='shinhan'?'목표까지 '+amountText(s.shinhanLeft):'보류 '+amountText(s.hold));
 }
-function runBook(raw,request,at){
+function runBook(raw,request,at,preparedNotices){
   try{
     const state=raw?validate(JSON.parse(raw)):emptyState(), c=JSON.parse(request), db=state.db;
     const day=at.slice(0,10),m=c.month||monthOf(day);
@@ -246,7 +304,9 @@ function runBook(raw,request,at){
     switch(c.op){
       case 'read':change=false;break;
       case 'backup':
-        change=false;result=JSON.stringify({...db,review4:{rows:state.waiting,missed:state.missed}});break;
+        change=false;result=JSON.stringify({...db,review4:{rows:state.waiting,missed:state.missed,received:state.received||[]}});break;
+      case 'noticeFile':
+        message=postNotices(state,preparedNotices||noticeBlocks(c.text,day));change=!!message;break;
       case 'notice':message=notice(state,c.text,at,c.oversized);break;
       case 'test':{
         const temp=emptyState();temp.db=JSON.parse(JSON.stringify(db));

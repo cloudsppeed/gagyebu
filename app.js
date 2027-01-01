@@ -197,7 +197,9 @@
     const text={
       bank:metric(s.fixed?'직접 설정한 시작액':'이월액',won(s.opening))+metric('입금',won(s.income))+metric('출금',won(s.debit))+metric('장부 잔액',won(s.balance))+toggle('older','전달보다 오래된 내역도 보기',older)+action('budget','manage','시작 잔액과 이월 확인'),
       mom:metric('한도',won(s.limit))+metric('사용',won(s.mom))+metric('남은 한도',won(s.remaining))+action('mom','chat','한 줄로 기록'),
-      bc:metric('승인 − 취소',won(s.bc))+metric('보류금 추정',won(s.hold))+'<p class="note">국민은행에서 빠진 카드 대금은 보류금을 정산할 때만 써요. 소비에 다시 더하지 않아요.</p>',
+      bc:metric('승인 − 취소',won(s.bc))+metric('보류금 추정',won(s.hold))+metric('이달 낸 카드 대금',won(s.payment))+
+         (month===current()?action('prepay','bank','오늘 낸 카드 대금 기록'):'')+
+         '<p class="note">지난달 사용분도 국민은행에서 빠진 날에 기록하세요. 이미 출금이 있으면 그 내역을 ‘카드 대금’으로 수정하세요. 소비에 다시 더하지 않아요.</p>',
       shinhan:metric('승인 − 취소',won(s.shinhan))+metric('여행 전 목표까지',won(s.left))+`<p class="note">승인일 기준 월 ${won(s.goal)} 목표예요. 실제 실적은 카드사 기준에 따라 달라요. 다른 통장에서 결제해요.</p>`,
       saving:metric('이번 달 납입',won(s.saving)),
     }[key];
@@ -220,13 +222,13 @@
         return `<div class="event"><b>${sources[e.source]||'알림'} · ${esc(e.status)}</b><small>${esc(e.at)}</small>${t?btn('edit',esc(t.name)+' · '+won(t.amount),'plain',`data-id="${t.id}"`):''}<p>${esc(e.detail)}</p>${e.after==null?'':`<small>알림 잔액 ${won(e.after)}</small>`}</div>`;
       }).join('')||blank('아직 읽은 알림이 없어요.')}</section></div>`,btn('notices','알림 파일 반영','primary wide'));
   }
-  function edit(original,src){
-    const r=original||{source:src==='saving'?'bank':src,name:'',date:month===current()?today():month,cat:src==='saving'?'저축':'',time:''};
-    show(original?'거래 확인':'직접 기록',`<form id="editor" class="fields" autocomplete="off" data-id="${original?.id||''}">
+  function edit(original,src,prepay=false){
+    const r=original||{source:src==='saving'?'bank':src,name:prepay?'BC카드 선결제':'',date:prepay||month===current()?today():month,cat:prepay?'카드 대금':src==='saving'?'저축':'',time:''};
+    show(original?'거래 확인':prepay?'BC카드 선결제':'직접 기록',`<form id="editor" class="fields" autocomplete="off" data-id="${original?.id||''}">
       ${r.warn?`<p class="danger">${esc(r.warn)} · 아직 장부에 반영되지 않았어요.</p>`:''}
       <section class="panel fields"><label>결제 수단${selectSource(r.source,true)}</label>
       <div class="segments" id="direction"></div>
-      <label>금액 (원)<input name="amount" inputmode="numeric" placeholder="금액" required value="${original?Math.abs(r.amount):''}"></label>
+      <label>금액 (원)<input name="amount" inputmode="numeric" placeholder="${prepay?'실제로 빠진 금액':'금액'}" required value="${original?Math.abs(r.amount):''}"></label>
       <label>거래처<input name="name" autocorrect="off" maxlength="60" value="${esc(r.name)}"></label>
       <label>분류<select name="category"></select></label>${toggle('remember','같은 거래처의 분류 기억',false)}
       <p class="note" id="bank-tip">내 계좌로 보낸 돈은 ‘계좌 이동’, BC 선결제는 ‘카드 대금’이에요. 모임 회비는 거래처에 ‘회비’를 넣고 ‘송금’을 고르세요.</p></section>
@@ -450,8 +452,8 @@
       <li>‘텍스트’ 동작을 추가해 아래 세 줄을 넣어요. 대괄호 자리는 키보드 위 <b>변수 선택</b>에서 파란색 변수를 넣으세요.</li></ol>
       <pre>#가계부 [포맷 지정된 날짜]\n[단축어 입력]\n#끝</pre>
       <p>동작 검색에서 ‘파일에 추가’를 찾아 <b>텍스트 파일에 추가</b>를 선택해요. 입력은 위 <b>텍스트</b>, 폴더는 <b>나의 iPhone → 가계부</b>, 파일 경로는 <b>알림.txt</b>예요. 새 줄 추가를 켜고 파일 끝에 추가해요.</p>
-      <p>ⓘ → 개인정보 보호 → 잠겨 있는 동안 실행 허용을 확인하세요. 재시동한 뒤에는 한 번 잠금을 풀어 주세요.</p></section>
-      <section class="panel stack"><h2>2. 자동화별로 연결하기</h2><p>단축어 → 자동화 → 기존 알림 → 즉시 실행. ‘텍스트’는 유지하고 예전 스크립트 실행을 지워요. ‘단축어 실행’ → <b>가계부 모으기</b> → 입력으로 바로 위 텍스트 결과를 선택하세요.</p>
+      <p>파일 추가 다음에 마지막으로 <b>텍스트</b> 동작을 넣고 <b>OK</b>만 적어요. ⓘ → 개인정보 보호 → 잠겨 있는 동안 실행 허용을 확인하세요. 재시동한 뒤에는 한 번 잠금을 풀어 주세요.</p></section>
+      <section class="panel stack"><h2>2. 자동화별로 연결하기</h2><p>단축어 → 자동화 → 기존 알림을 켜고 ‘즉시 실행’이 보이면 선택하세요. ‘텍스트’는 유지하고 예전 스크립트 실행을 지워요. ‘단축어 실행’ → <b>가계부 모으기</b> → 입력으로 바로 위 텍스트 결과를 선택하세요.</p>
       <b>KB스타뱅킹 · 주거래 통장 하나</b><p>알림을 수신할 앱은 <b>KB스타뱅킹</b>만 고르고 ‘필터 추가’는 비워 두세요. ‘제목에 결제 포함’을 넣으면 일반 입금과 출금이 빠질 수 있어요.</p>
       <pre>자동통장\n[제목]\n[부제]\n[본문]</pre><small>첫 줄은 직접 쓰고, 아래 세 줄은 수신한 알림의 파란색 변수예요. 부제는 비어 있어도 돼요. KB스타뱅킹 → 전체메뉴 → 환경설정 → 알림설정 → 입출금 → 입출금 전체 · 금액 미지정 · 실시간.</small>
       <b>신한 SOL페이 · 전체 결제 알림</b><pre>자동신한\n[제목]\n[부제]\n[본문]</pre><small>마이 → 카드관리 → 카드사용알림 → 앱 알림 → 전체 결제.</small>
@@ -486,6 +488,7 @@
       case 'filter':filter.source=source;render();break;
       case 'more':more(target);break;
       case 'detail':detail(source);break;
+      case 'prepay':edit(null,'bank',true);break;
       case 'add':edit(null,source||((page==='history'&&filter.source!=='all')?filter.source:'bank'));break;
       case 'edit':edit(getRow(id));break;
       case 'sign':direction(+sign,$('#editor').elements.category.value);break;

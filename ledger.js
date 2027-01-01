@@ -183,6 +183,8 @@ function makeLedger() {
         if(a===b)return true;
         if(t.source!=='bank')return false;
         if([a,b].some(n=>/^국민은행(?:입금|출금)$/.test(n)))return true;
+        // A manually recorded prepayment can have a different label and time in the bank push.
+        if(t.amount<0 && r.cat==='카드 대금' && t.cat==='카드 대금')return true;
         if(t.amount<0&&[r,t].some(x=>x.cat==='계좌 이동')&&[r,t].every(x=>['계좌 이동','미분류','송금'].includes(x.cat)))return true;
         if(t.amount<0&&(isDues(r)||isDues(t)))return [a,b].every(n=>duesName(n)||/카카오뱅크/.test(n));
         return t.amount>0&&kakaoCredit.test(a)&&kakaoCredit.test(b);
