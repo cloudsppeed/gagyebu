@@ -72,7 +72,7 @@ function makeLedger() {
       [/티머니|교통카드|시설공단|고속도로|동서고속|통행료|주차|교통비|철도|코레일|기차|버스|지하철|택시|카카오t|ktx|srt/,'교통·시설'],
       [/플로르|꽃집|꽃다발|플라워|선물/,'선물'],
       [/지자체|지방세|세입금|위택스/,'지자체 납부금'],
-      [/게임|상품권|스팀게임/,'게임·상품권'],
+      [/게임|상품권|^스팀$|steam(?:games|powered|purchase)|^(?:미국|usa?)?steam(?:미국|usa?)?$/,'게임·상품권'],
       [/다이소|와이퍼|생활용품|차량용품|세차장|정비소/,'생활·차량용품'],
       [/병원|의원|치과|약국|미용|헤어|이발|피부과|^머리$|안과/,'의료·미용'],
       [/보험|메리츠|손해보험|현대해상|삼성화재/,'보험료'],
@@ -443,10 +443,29 @@ function makeLedger() {
     return {date:stamp?stamp.date:base,time:clock,
       name:name||('국민은행 '+dir),amount,reason,after:balances===1&&amountOK(after)?after:undefined};
   }
+  // BC can label a won authorization as overseas. Accept one explicit whole
+  // KRW price only, then apply the ordinary card checks, including reversals.
+  const foreignStatus=/해외\s*(?:원화\s*)?(?:결제\s*)?(?=승인|취소)/g;
+  const otherCurrency=/[$€£¥]|달러|엔화|위안|유로|외화|환산|한화|현지금액|\b(?:CAD|AUD|GBP|HKD|SGD|THB|TWD|VND|CHF|INR)\b/i;
+  // Match the full advisory only. Unknown fees, additional amounts, denials
+  // and other follow-up instructions still need manual review.
+  const dccAdvice=/\s+[※*]?\s*해외\s*원화\s*결제\s*시\s*(?:추가\s*)?수수료가\s*(?:발생할|부과될)\s*수\s*(?:있습니다|있(?:으니|으므로),?\s*현지\s*통화로\s*결\s*제(?:하세요|하시기\s*바랍니다))\.?\s*$/;
+  function bcWonNotice(body){
+    if(body.length>650 || (body.match(/KRW/gi)||[]).length!==1 || !/승인|취소/.test(body) || otherCurrency.test(body) ||
+       /예상|추정|미사용|아님|아니|신고|문의|연락|예시|샘플|매입|정지|(?:누적|한도|잔액|합계|누계)[^\d]*KRW/i.test(body))return '';
+    const price=/(^|[\s:(\[|]|승인|취소)KRW\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,12}))(?:\.00)?원?(?=\s|$|[\])|])/i;
+    if(!price.test(body))return '';
+    const won=body.replace(price,'$1 $2원 ').replace(dccAdvice,'').replace(foreignStatus,' ');
+    // Long messages can break a word across lines, including a denial.
+    const compact=won.replace(/\s/g,'');
+    if(blocked.test(compact)||pendingText.test(compact)||/취소(?:되지|하지|불가|가능)|부분취소/.test(compact))return '';
+    return won.replace(/(승인(?:취소)?|취소|님|(?:비씨|BC)\s*(?:바로)?(?:카드)?)\s*[\d*•●xX]{4}(?=\s|승인|취소|$)/i,'$1 ');
+  }
   // SMS and SOL Pay pushes are single authorizations, unlike bulk OCR input.
   // Validate the price before removing card suffixes or extracting the store.
-  function cardNotice(body,base,bc){
-    if(!validDate(base)||base.length!==10||body.length>650||blocked.test(body)||
+  function cardNotice(body,base,bc,overseas){
+    if(overseas)body=bcWonNotice(body);
+    if(!body||!validDate(base)||base.length!==10||body.length>650||blocked.test(body)||
        pendingText.test(body)||/부분|보류|접수|카드론|대출|현금서비스|입금|출금|선결제|즉시결제|결제일|대금|청구|납부|포인트|적립|할인|캐시백|혜택|충전|수수료|결제정보|카드번호|환율|잔여|국민은행/i.test(body))return null;
     if((bc?/신한\s*(?:카드|SOL|체크)/i:/(?:BC|비씨)\s*(?:카드|바로)|페이북/i).test(body))return null;
     if(/총\s*(?:사용|이용|승인|금액|결제|[\d,]+\s*원)|이번\s*달|전월|월간|당월|월별|합산|취소\s*가능|예상|미\s*승인|승인\s*(?:불가|오류)|체크\s*잔고/.test(body))return null;
@@ -455,6 +474,7 @@ function makeLedger() {
     let s=body.replace(/\[?Web발신\]?/gi,' ').replace(issuer,' ')
       .replace(/(?:누적(?:\s*(?:이용|사용|결제|승인))?|이용\s*누계|(?:거래\s*후\s*)?잔액|이용가능|가용한도|남은한도|합계)\s*(?:액|금액)?\s*[:：]?\s*₩?\s*[\d,]+(?:\s*원|(?=\s|$))/g,' ')
       .replace(/[\[(]\s*[\d*•●xX]{4}\s*[\])]/g,' ').replace(/[\[\]()|]/g,' ').trim();
+    if(overseas&&(s.match(/\d\s*원/g)||[]).length!==1)return null;
     s=normalizeClock(s);
     if(hiddenPrice.test(s)||brokenPrice.test(s)||invalidClock(s))return null;
     const [head,...lines]=s.split('\n').map(v=>v.trim()).filter(Boolean);
@@ -477,6 +497,12 @@ function makeLedger() {
     const stamp=datePart(s,base,true),clock=timePart(s);
     if(stamp)s=s.replace(stamp.match,' ');
     if(clock)s=s.replace(timeRE,' ');
+    if(overseas){
+      // Steam's descriptor can include a truncated phone number. Strip it
+      // after locating the timestamp, not from the amount or date field.
+      s=s.replace(/\b(STEAM(?:GAMES\.COM|POWERED\.COM|\s+PURCHASE)?)\s*(?:\d{3}-\d{0,3}-?\d{0,4}|\d{7,10})(?=\s|$)/i,'$1');
+      if(/원\s*[.,]?\s*\d/.test(s))return null;
+    }
     // An invalid timestamp or a broken price must not turn into today's
     // transaction for just the trailing digits (e.g. 12 500원 or 0.50원).
     if(datePart(s,base,true)||timeRE.test(s)||/\d\s*[:/.-]\s*\d|\d\s*월\s*\d+\s*일|(?:^|\s)\d[\d,]*\s+\d[\d,]*\s*원|\d\s*(?:만|천|백)\s*원/.test(s))return null;
@@ -489,13 +515,18 @@ function makeLedger() {
     const refund=/취소|환불/.test(s);
     if(!refund&&(!/승인|결제\s*완료|사용\s*완료/.test(s)&&!(bc&&/사용(?:\s|$)/.test(s))||value<0))return null;
     const positive=/승인|결제완료|사용완료/.test(s.replace(/(?:승인|결제|사용)\s*취소|취소\s*승인/g,' '));
+    // In a KRW message only remove masked suffixes here. Bare card digits
+    // were handled beside the issuer/status above; a second price is unsafe.
+    const suffix=overseas?/(?:^|\s)(?!\d{4})[\d*•●xX]{4}(?=\s|$|승인|취소|일시불|체크)/g:
+      /(?:^|\s)[\d*•●xX]{4}(?=\s|$|승인|취소|일시불|체크)/g;
     s=s.replace(/[가-힣]{1,3}[*•●○]+[가-힣]{0,2}님?|[가-힣]{2,4}님(?=\s|$)/g,' ')
-      .replace(/(?:^|\s)[\d*•●xX]{4}(?=\s|$|승인|취소|일시불|체크)/g,' ')
+      .replace(suffix,' ')
       .replace(/(?:국내|신용|체크|정상|일시불|무이자|\d+개월\s*할부|할부\s*\d+개월|가맹점명?|이용처|이용일시|승인일시|거래일시|카드|승인|결제|취소|환불|사용|이용|완료|알림|내역|일시)\s*:?/g,' ');
-    if(/\d{4}|\d[,.]\d|[*•●]|\d\s*원|^\s*\d+\s*$|(?:^|\s)\d+\s+\d+(?:\s|$)|금액\s*:?\s*\d/.test(s))return null;
-    const name=merchant(s);
+    if((overseas&&/\d/.test(s)) || /\d{4}|\d[,.]\d|[*•●]|\d\s*원|^\s*\d+\s*$|(?:^|\s)\d+\s+\d+(?:\s|$)|금액\s*:?\s*\d/.test(s))return null;
+    let name=merchant(s);
+    if(overseas&&/^(?:미국|한국|일본|중국|영국|싱가포르|usa?|kr|jp|cn|gb|sg)$/i.test(name))name='';
     const reason=!name?'가맹점 확인':refund&&positive?'취소 여부 확인':'';
-    return {date:stamp?stamp.date:base,time:clock,name:name||(bc?'BC카드 거래':'신한카드 거래'),amount:(refund?-1:1)*Math.abs(value),reason};
+    return {date:stamp?stamp.date:base,dated:!!stamp,time:clock,name:name||(bc?'BC카드 거래':'신한카드 거래'),amount:(refund?-1:1)*Math.abs(value),reason};
   }
   const repairMarker='[가계부 복구]';
   function validRepair(rows){
@@ -576,8 +607,14 @@ function makeLedger() {
     const result={rows:[],skipped:0};
     if(!alert&&(String(text).includes(repairMarker)||String(text).includes('복구표 합계:')))return repairTable(String(text))||{rows:[],skipped:1};
     const body=String(text).normalize('NFKC').replace(/\r\n?|\u2028|\u2029/g,'\n').replace(/[\u200b-\u200f\u2060\u2066-\u2069\ufeff]/g,'').replace(/[−–]/g,'-').replace(/^[ \n]+|[ \n]+$/g,'');
-    if(!body||body.length>250000||!Object.keys(sources).includes(source) || (alert && (blocked.test(body)||body.length>650)))return {rows:[],skipped:1};
+    if(!body||body.length>250000||!Object.keys(sources).includes(source) || (alert && body.length>650))return {rows:[],skipped:1};
     const lines=body.split('\n').map(s=>s.replace(/^ +| +$/g,'')).filter(s=>s.trim());
+    const header=alert?-1:lines.findIndex(x=>/[\t,;]/.test(x)&&/거래일|이용일|승인일|일자|날짜|거래시각/.test(x)&&/금액|입금|출금|찾으신|맡기신/.test(x));
+    // A rejected foreign SMS pasted into 가져오기 must not fall back to the
+    // loose OCR reader, which would accept unlabelled digits as a price.
+    const overseas=source==='bc'&&header<0&&(body.search(foreignStatus)>=0||/KRW/i.test(body));
+    if(overseas)result.overseas=true;
+    else if(alert&&blocked.test(body))return {rows:[],skipped:1};
     function add(src,date,time,name,amount,reason='',forced=''){
       name=clean(name);
       if(!validDate(date)||!amountOK(amount)||!amount||!name||!/[a-z가-힣]/i.test(name)||blocked.test(name)||skip.test(name)||/누적|잔액|거래후|•••|[0-9]{5}|\d\s*원/.test(name)){
@@ -589,18 +626,18 @@ function makeLedger() {
       if(!validRow(t)){result.skipped++;return}
       result.rows.push(t);
     }
-    if(alert&&(source==='shinhan'||source==='bc') || source==='bank'&&(alert||/\bKB\s*\d{1,2}\/\d{1,2}\s+\d{1,2}:\d\d/i.test(body))){
-      const notice=source==='bank'?bankNotice(body,base):cardNotice(body,base,source==='bc');
+    if(overseas || alert&&(source==='shinhan'||source==='bc') || source==='bank'&&(alert||/\bKB\s*\d{1,2}\/\d{1,2}\s+\d{1,2}:\d\d/i.test(body))){
+      const notice=source==='bank'?bankNotice(body,base):cardNotice(body,base,source==='bc',overseas);
       if(notice){
         add(source,notice.date,notice.time,notice.name,notice.amount,notice.reason);
+        if(source==='bc'&&!notice.dated)result.undated=true;
         if(result.rows.length&&notice.after!==undefined)result.after=notice.after;
       }
       else result.skipped=1;
       return result;
     }
     // Spreadsheet exports with named columns. A balance is never treated as an amount.
-    const header=lines.findIndex(x=>/[\t,;]/.test(x)&&/거래일|이용일|승인일|일자|날짜|거래시각/.test(x)&&/금액|입금|출금|찾으신|맡기신/.test(x));
-    if(header>=0 && !alert){
+    if(header>=0){
       const sep=lines[header].includes('\t')?'\t':lines[header].includes(';')?';':',';
       const fields=csvCells(lines[header],sep).map(s=>s.replace(/\s|\(원\)/g,''));
       for(const line of lines.slice(header+1)){

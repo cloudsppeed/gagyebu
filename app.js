@@ -198,6 +198,7 @@
       bank:metric(s.fixed?'직접 설정한 시작액':'이월액',won(s.opening))+metric('입금',won(s.income))+metric('출금',won(s.debit))+metric('장부 잔액',won(s.balance))+toggle('older','전달보다 오래된 내역도 보기',older)+action('budget','manage','시작 잔액과 이월 확인'),
       mom:metric('한도',won(s.limit))+metric('사용',won(s.mom))+metric('남은 한도',won(s.remaining))+action('mom','chat','한 줄로 기록'),
       bc:metric('승인 − 취소',won(s.bc))+metric('보류금 추정',won(s.hold))+metric('이달 낸 카드 대금',won(s.payment))+
+         action('bc-message','chat','결제 문자 붙여넣기')+
          (month===current()?action('prepay','bank','오늘 낸 카드 대금 기록'):'')+
          '<p class="note">지난달 사용분도 국민은행에서 빠진 날에 기록하세요. 이미 출금이 있으면 그 내역을 ‘카드 대금’으로 수정하세요. 소비에 다시 더하지 않아요.</p>',
       shinhan:metric('승인 − 취소',won(s.shinhan))+metric('여행 전 목표까지',won(s.left))+`<p class="note">승인일 기준 월 ${won(s.goal)} 목표예요. 실제 실적은 카드사 기준에 따라 달라요. 다른 통장에서 결제해요.</p>`,
@@ -222,13 +223,29 @@
         return `<div class="event"><b>${sources[e.source]||'알림'} · ${esc(e.status)}</b><small>${esc(e.at)}</small>${t?btn('edit',esc(t.name)+' · '+won(t.amount),'plain',`data-id="${t.id}"`):''}<p>${esc(e.detail)}</p>${e.after==null?'':`<small>알림 잔액 ${won(e.after)}</small>`}</div>`;
       }).join('')||blank('아직 읽은 알림이 없어요.')}</section></div>`,btn('notices','알림 파일 반영','primary wide'));
   }
-  function edit(original,src,prepay=false){
-    const r=original||{source:src==='saving'?'bank':src,name:prepay?'BC카드 선결제':'',date:prepay||month===current()?today():month,cat:prepay?'카드 대금':src==='saving'?'저축':'',time:''};
-    show(original?'거래 확인':prepay?'BC카드 선결제':'직접 기록',`<form id="editor" class="fields" autocomplete="off" data-id="${original?.id||''}">
-      ${r.warn?`<p class="danger">${esc(r.warn)} · 아직 장부에 반영되지 않았어요.</p>`:''}
+  function bcMessage(){
+    show('결제 문자 붙여넣기',`<section class="panel fields"><label>BC카드 승인·취소 문자 한 건<textarea id="bc-text" placeholder="여기를 길게 눌러 붙여넣으세요." autocomplete="off" autocorrect="off" spellcheck="false"></textarea></label>
+      <small>자동화를 켜기 전에 받은 문자도 읽을 수 있어요. 다음 화면에서 날짜와 금액을 확인한 뒤 저장하세요.</small>
+      <p class="note">해외 결제는 원화(KRW) 금액을 읽어요. 외화는 최종 원화 청구액을 확인한 뒤 BC카드 → ＋ 기록에서 직접 넣어 주세요.</p></section>`,
+      btn('read-bc','내용 확인','primary wide'),true);
+  }
+  function readBC(){
+    const parsed=Book.parse($('#bc-text').value,'bc',today(),book.rules,true),row=parsed.rows[0];
+    need(row&&!parsed.skipped,'문자에서 원화 승인·취소 한 건을 읽지 못했어요. BC카드 → ＋ 기록에서 직접 넣어 주세요.');
+    if(parsed.undated){row.date='';row.warn='문자에 날짜가 없어요. 실제 거래일을 입력하세요.'}
+    else if(row.date>today())row.warn='문자 날짜가 오늘보다 늦어요. 거래일을 확인하세요.';
+    else if(Book.duplicate(book.rows,row)||Book.duplicate(book.waiting,row))row.warn='중복 후보 · 같은 거래라면 저장하지 마세요.';
+    back(); // Discard the pasted text; return to BC details after saving.
+    edit(null,'bc',{prefill:row});
+  }
+  function edit(original,src,{prepay=false,prefill}={}){
+    const filled=original||prefill;
+    const r=filled||{source:src==='saving'?'bank':src,name:prepay?'BC카드 선결제':'',date:prepay||month===current()?today():month,cat:prepay?'카드 대금':src==='saving'?'저축':'',time:''};
+    show(filled?'거래 확인':prepay?'BC카드 선결제':'직접 기록',`<form id="editor" class="fields" autocomplete="off" data-id="${original?.id||''}">
+      ${r.warn?`<p class="danger">${esc(r.warn)}${original?' · 아직 장부에 반영되지 않았어요.':''}</p>`:''}
       <section class="panel fields"><label>결제 수단${selectSource(r.source,true)}</label>
       <div class="segments" id="direction"></div>
-      <label>금액 (원)<input name="amount" inputmode="numeric" placeholder="${prepay?'실제로 빠진 금액':'금액'}" required value="${original?Math.abs(r.amount):''}"></label>
+      <label>금액 (원)<input name="amount" inputmode="numeric" placeholder="${prepay?'실제로 빠진 금액':'금액'}" required value="${filled?Math.abs(r.amount):''}"></label>
       <label>거래처<input name="name" autocorrect="off" maxlength="60" value="${esc(r.name)}"></label>
       <label>분류<select name="category"></select></label>${toggle('remember','같은 거래처의 분류 기억',false)}
       <p class="note" id="bank-tip">내 계좌로 보낸 돈은 ‘계좌 이동’, BC 선결제는 ‘카드 대금’이에요. 모임 회비는 거래처에 ‘회비’를 넣고 ‘송금’을 고르세요.</p></section>
@@ -236,8 +253,8 @@
       <label>시각 (선택)<input name="clock" value="${r.time||''}" placeholder="HH:mm"></label>
       <small>날짜를 모르면 연도와 월(YYYY-MM)만 적어도 돼요. 모르는 시각은 비워 두세요.</small>${btn('set-today','오늘 날짜로')}</section>
       ${original?btn('remove',r.warn?'대기함에서 제외':'거래 삭제','remove'):''}</form>`,
-      `<button type="submit" class="primary wide" form="editor">${r.warn?'확인하고 장부에 반영':'저장하기'}</button>`,sheet.open);
-    direction(original?Math.sign(r.amount):undefined,r.cat);
+      `<button type="submit" class="primary wide" form="editor">${original?.warn?'확인하고 장부에 반영':'저장하기'}</button>`,sheet.open);
+    direction(filled?Math.sign(r.amount):undefined,r.cat);
   }
   function direction(sign,cat=''){
     const f=$('#editor'),key=$('#source').value,bank=key==='bank';
@@ -457,7 +474,8 @@
       <b>KB스타뱅킹 · 주거래 통장 하나</b><p>알림을 수신할 앱은 <b>KB스타뱅킹</b>만 고르고 ‘필터 추가’는 비워 두세요. ‘제목에 결제 포함’을 넣으면 일반 입금과 출금이 빠질 수 있어요.</p>
       <pre>자동통장\n[제목]\n[부제]\n[본문]</pre><small>첫 줄은 직접 쓰고, 아래 세 줄은 수신한 알림의 파란색 변수예요. 부제는 비어 있어도 돼요. KB스타뱅킹 → 전체메뉴 → 환경설정 → 알림설정 → 입출금 → 입출금 전체 · 금액 미지정 · 실시간.</small>
       <b>신한 SOL페이 · 전체 결제 알림</b><pre>자동신한\n[제목]\n[부제]\n[본문]</pre><small>마이 → 카드관리 → 카드사용알림 → 앱 알림 → 전체 결제.</small>
-      <b>BC카드 · 승인 문자</b><pre>자동BC\n[메시지의 콘텐츠]</pre><small>승인 문자가 실제로 온 번호를 발신자로 지정해요. 취소 문자도 받도록 내용 조건은 비워 두세요.</small></section>
+      <b>BC카드 · 국내와 해외 승인 문자</b><pre>자동BC\n[메시지의 콘텐츠]</pre><small>메시지 대화 상단에서 실제 발신번호를 확인하세요. 국내·해외 번호가 다르면 같은 자동화의 ‘보낸 사람’에 둘 다 추가하고, 취소도 받도록 ‘메시지 포함 내용’은 비워 두세요.</small>
+      <small>설정 전 받은 문자는 한눈에 → BC카드 → 결제 문자 붙여넣기에서 한 건씩 추가하세요. 해외 원화(KRW) 결제는 문자 금액으로 기록해요. 최종 원화 청구액이 다르면 기존 거래를 수정하세요.</small></section>
       <section class="panel stack"><h2>3. 금액 없이 시험하기</h2><p>시험용 단축어의 ‘텍스트’에 아래 두 줄을 쓰고 ‘단축어 실행’으로 가계부 모으기에 전달하세요. 처음에는 잠금을 풀고 실행해 폴더 접근을 허용해 주세요.</p>
       <pre>자동통장\n연결확인</pre><p>아래 버튼으로 알림.txt를 선택해 ‘연결 확인’이 뜨는지 보세요. 다시 같은 파일을 고르면 ‘추가 0건’이 정상이에요. 실제 잠금 중 수신은 다음 은행 알림 때 파일과 수신 기록을 함께 확인하세요.</p>
       <p class="note">은행 알림 자체가 없다면 KB 알림설정과 iPhone 알림 센터를, 알림은 왔지만 파일에 없다면 자동화와 폴더 권한을 확인하세요. 파일에 있는데 잔액이 그대로라면 관리 → 수신 기록에서 검토 대기·미인식을 확인하세요.</p>
@@ -488,7 +506,9 @@
       case 'filter':filter.source=source;render();break;
       case 'more':more(target);break;
       case 'detail':detail(source);break;
-      case 'prepay':edit(null,'bank',true);break;
+      case 'bc-message':bcMessage();break;
+      case 'read-bc':readBC();break;
+      case 'prepay':edit(null,'bank',{prepay:true});break;
       case 'add':edit(null,source||((page==='history'&&filter.source!=='all')?filter.source:'bank'));break;
       case 'edit':edit(getRow(id));break;
       case 'sign':direction(+sign,$('#editor').elements.category.value);break;

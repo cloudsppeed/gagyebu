@@ -54,7 +54,8 @@ function notice(state,text,at,oversized=false){
     if(body==='연결확인'){
       event.status='연결 확인';event.detail='가계부까지 도착했어요. 거래는 추가하지 않았어요.';
     }else if(!t || parsed.skipped || parsed.rows.length!==1){
-      event.detail=!body?'본문이 비어 있어요. 알림 변수를 확인하세요.':source==='bank'?Book.bankHint(body):'승인·취소와 한 건의 금액을 확인하세요.';
+      event.detail=!body?'본문이 비어 있어요. 알림 변수를 확인하세요.':source==='bank'?Book.bankHint(body):
+        parsed.overseas?'해외 승인·취소의 원화 금액을 확인하세요. 외화는 최종 청구액을 원 단위로 직접 기록하세요.':'승인·취소와 한 건의 금액을 확인하세요.';
     }else{
       const warning = t.date>day||t.date.length!==10 ? '거래 날짜 확인' : t.warn ||
         (/정산예시|잔액|인증|거절|포인트|충전|한도|이벤트|금리|혜택|카드발급|예약|요청|부탁|예정|입금하세요|하시면|드립니다|해\s*주세|하시기|바랍니다|하면|드려요|필요합니다/.test(t.name)?'완료된 거래인지 확인':'') ||
@@ -66,7 +67,8 @@ function notice(state,text,at,oversized=false){
       }else{
         state.db.rows.push(rowFields(t));event.status='저장 완료';
         const m=monthOf(t.date), s=Book.summary(state.db,m);
-        event.detail=source==='bank'?(s.balance===null?'거래 저장 · 시작 잔액 필요':'통장 반영 · '+amountText(s.balance)):'카드 내역 반영 · 국민은행 별도';
+        event.detail=source==='bank'?(s.balance===null?'거래 저장 · 시작 잔액 필요':'통장 반영 · '+amountText(s.balance)):
+          parsed.overseas?'해외 원화 거래 · 문자 금액 기준이에요. 최종 청구액과 다르면 이 거래를 수정하세요.':'카드 내역 반영 · 국민은행 별도';
         if(source==='bank' && parsed.after!==undefined){
           event.after=parsed.after;event.balance=s.balance;
           if(s.balance!==null)event.detail+=parsed.after===s.balance?' · 잔액 일치':' · 잔액 차이 확인';
@@ -141,7 +143,9 @@ function makeDraft(state,cmd,day){
     need(cmd.text.length<=250000,'표나 텍스트를 25만 자 이내로 나누어 주세요.');
     const single=Book.parse(cmd.text,src,day,db.rules,true);
     const parsed=single.rows.length===1?single:Book.parse(cmd.text,src,day,db.rules,false);
+    if(parsed.undated&&parsed.rows.length)parsed.rows[0].warn||='거래 날짜 확인';
     incoming={rows:parsed.rows,waiting:[],missed:0};skipped=parsed.skipped;
+    if(parsed.overseas)need(incoming.rows.length,'해외 승인·취소 문자 한 건과 KRW 금액을 확인해 주세요. 외화는 최종 청구액을 원 단위로 직접 기록하세요.');
     need(incoming.rows.length,'읽을 거래가 없어요. 날짜·거래처·금액이나 입출금 방향을 확인해 주세요.');
   }
   const draft={id:Book.uid(),kind:cmd.kind,items:[],matched:0,skipped,missed:incoming.missed,settings:incoming.settings};
