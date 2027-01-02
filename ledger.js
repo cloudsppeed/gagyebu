@@ -77,7 +77,7 @@ function makeLedger() {
       [/병원|의원|치과|약국|미용|헤어|이발|피부과|^머리$|안과/,'의료·미용'],
       [/보험|메리츠|손해보험|현대해상|삼성화재/,'보험료'],
       [/통신|휴대폰요금|텔레콤|^skt|^kt요금|유플러스/,'통신비'],
-      [/커피|카페|coffee|투썸|스타벅스|이디야|컴포즈|빽다방|메가mgc|베이커리|파리바게|뚜레쥬르|식당|식비|식사|점심|저녁|아침|식재료|음식|음료|간식|식품|식자재|배달|쿠팡이츠|배민|요기요|치킨|통닭|감자|떡볶이|김밥|떡집|맥도날드|버거|아웃백|피자|스시|초밥|국밥|냉면|족발|파스타|분식|베이글|삼겹|횟집|갈비|돈까스|국수|반점|맛집|제과/,'음식 및 음료'],
+      [/커피|카페|coffee|투썸|스타벅스|이디야|컴포즈|빽다방|메가mgc|베이커리|파리바게|뚜레쥬르|식당|식비|식사|점심|저녁|아침|식재료|음식|음료|간식|식품|식자재|배달|쿠팡이츠|배민|요기요|치킨|통닭|감자|떡볶이|김밥|떡집|맥도날드|버거|아웃백|피자|스시|초밥|샤브|국밥|냉면|족발|파스타|분식|베이글|삼겹|횟집|갈비|돈까스|국수|반점|맛집|제과/,'음식 및 음료'],
       [/영화|cgv|메가박스|공연|전시관/,'문화·여가'],
       [/올리브영|무신사|백화점|쿠팡/,'쇼핑']
     ];
@@ -335,6 +335,14 @@ function makeLedger() {
     if((rest.match(/\d\s*원/g)||[]).length>1)return '여러 금액 확인';
     return '금액·날짜 형식 확인';
   }
+  // Only suggest a self-transfer for this specific KB open-banking layout.
+  // A name, a Toss payment, a matching amount or a nearby card swipe is not enough.
+  function ownTossTransfer(body,name,dir){
+    const line=body.replace(/[●○◯∙•]/g,'*').match(/^[ \t]*([가-힣])(\*{1,2})([가-힣])님[ \t]+\d{1,2}\/\d{1,2}[ \t]+\d{1,2}:\d\d[ \t]+\d{4,6}-\*{2,3}-\*{2,6}\d{2,4}[ \t]+(토스[ \t]*([가-힣]{3,4}))[ \t]+오픈뱅킹[ \t]*(입금|출금)[ \t]*\d/m);
+    if(!line)return false;
+    const [,first,mask,last,payee,recipient,side]=line;
+    return dir===side && norm(name)===norm(payee) && recipient.length===mask.length+2 && recipient.startsWith(first) && recipient.endsWith(last);
+  }
   function bankNotice(body,base){
     body=body.replace(availableFunds,' ');
     if(!validDate(base)||base.length!==10||blocked.test(body)||body.length>650||pendingText.test(body)||bankBlocked.test(body)||bankSummary.test(body))return null;
@@ -354,6 +362,8 @@ function makeLedger() {
     let s=body.replace(/\[?Web발신\]?|\[?(?:KB\s*)?(?:스타뱅킹|국민은행|스타알림)\]?|\[(?:KB|국민)\]|\bKB(?=\s*\d{1,2}\/)/gi,' ')
       .replace(/(?:\(주\)\s*)?카카오페이(?:\s*\(주\))?/g,'카카오페이')
       .replace(/[●○◯∙•]/g,'*').replace(/(\d\s*일?\.?)[ \t]*\([월화수목금토일](?:요일)?\)/g,'$1 ')
+      // KB addresses the account holder before the timestamp, not the payee.
+      .replace(/^[ \t]*[가-힣]\*{1,3}[가-힣]{0,2}님[ \t]+(?=\d{1,2}\/\d{1,2}\s+\d{1,2}:\d\d)/gm,'')
       .replace(/[\[\]()|]/g,' ')
       .replace(/^\s*(?:KB|국민|알림|제목|부제|본문)\s*$/gim,' ').replace(/^[ \t]*KB[ \t]+(?=[\d입출])/gim,' ')
       .replace(/(?:통합\s*)?입\s*[·\/\-]?\s*출금\s*(?:통장|알림|내역|통지|거래)?/g,' ')
@@ -467,7 +477,8 @@ function makeLedger() {
     // A grouped price beside the direction also identifies the amount. Plain
     // digits without a payee or currency marker can be an account suffix.
     const reason=signedOnly||dirs.length>1&&!repeatedTitle?'거래 유형 확인':!name&&!tokens.length&&!digits.includes(',')?'거래처 확인':'';
-    return {date:stamp?stamp.date:base,time:clock,
+    const transfer=!reason&&heading&&stamp&&clock&&ownTossTransfer(body,name,dir);
+    return {date:stamp?stamp.date:base,time:clock,transfer,
       name:name||('국민은행 '+dir),amount,reason,after:balances===1&&amountOK(after)?after:undefined};
   }
   // BC can label a won authorization as overseas. Accept one explicit whole
@@ -499,6 +510,8 @@ function makeLedger() {
     const issuer=bc?/(?:BC|비씨)\s*(?:바로\s*)?(?:카드)?(?=[\s\d*(\[\]]|승인|취소|일시불|$)|페이북(?:\/ISP)?/gi:
       /신한\s*(?:SOL\s*(?:페이|Pay)|쏠페이)|신한\s*(?:신용|체크)?\s*카드|신한\s*체크|신한(?=\s*[\d*(])/gi;
     let s=body.replace(/\[?Web발신\]?/gi,' ').replace(issuer,' ')
+      // SOL Pay puts a literal (금액) before the price, even without a title.
+      .replace(/\(\s*금액\s*\)\s*:?\s*(?=[+\-₩]?\s*\d[\d,]*\s*원)/g,' ')
       .replace(/(?:누적(?:\s*(?:이용|사용|결제|승인))?|이용\s*누계|(?:거래\s*후\s*)?잔액|이용가능|가용한도|남은한도|합계)\s*(?:액|금액)?\s*[:：]?\s*₩?\s*[\d,]+(?:\s*원|(?=\s|$))/g,' ')
       .replace(/[\[(]\s*[\d*•●xX]{4}\s*[\])]/g,' ').replace(/[\[\]()|]/g,' ').trim();
     if(overseas&&(s.match(/\d\s*원/g)||[]).length!==1)return null;
@@ -656,9 +669,11 @@ function makeLedger() {
     if(overseas || alert&&(source==='shinhan'||source==='bc') || source==='bank'&&(alert||/\bKB\s*\d{1,2}\/\d{1,2}\s+\d{1,2}:\d\d/i.test(body))){
       const notice=source==='bank'?bankNotice(body,base):cardNotice(body,base,source==='bc',overseas);
       if(notice){
-        add(source,notice.date,notice.time,notice.name,notice.amount,notice.reason);
+        const transfer=notice.transfer&&!rules.some(r=>r.type===key(source,notice.amount)&&r.name===norm(notice.name));
+        add(source,notice.date,notice.time,notice.name,notice.amount,notice.reason,transfer?'계좌 이동':'');
+        if(transfer&&result.rows.length)result.inferredTransfer=true;
         if(overseas&&result.rows.length)result.rows[0].overseas=true;
-        if(source==='bc'&&!notice.dated)result.undated=true;
+        if(source!=='bank'&&!notice.dated)result.undated=true;
         if(result.rows.length&&notice.after!==undefined)result.after=notice.after;
       }
       else result.skipped=1;

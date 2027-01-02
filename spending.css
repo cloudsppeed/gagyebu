@@ -1,0 +1,25 @@
+.spend-chart{padding-block:4px 6px;font-variant-numeric:tabular-nums}
+.spend-ring{position:relative;width:min(226px,100%);margin:16px auto 19px;aspect-ratio:1}
+.spend-ring svg{display:block;width:100%;height:100%;stroke:none;stroke-width:44;stroke-linecap:butt;fill:none}
+.spend-ring g{cursor:pointer}
+.spend-ring g:active{opacity:.75}
+.spend-ring text{font:700 12px -apple-system,system-ui,sans-serif;letter-spacing:-.025em;fill:#fff;stroke:none;text-anchor:middle;pointer-events:none}
+.spend-center,.spend-empty{display:grid;gap:3px;text-align:center;justify-items:center;align-content:center}
+.spend-center{position:absolute;inset:23%;pointer-events:none;grid-template-columns:minmax(0,1fr)}
+.spend-empty{padding:24px 0}
+.spend-empty strong,.spend-center strong{font-size:21px;letter-spacing:-.045em;color:var(--ink);overflow-wrap:anywhere;max-width:100%}
+.spend-center .compact{font-size:16px}
+.spend-chart .note{margin:0 0 15px;line-height:1.6}
+.spend-legend{min-width:0}
+.spend-chart .group{border-top:1px solid var(--line)}
+.spend-chart .group summary{display:grid;grid-template-columns:12px minmax(0,1fr) auto minmax(80px,max-content) 14px;align-items:center;gap:8px;min-height:54px;padding:12px 0;font-size:15px;list-style:none;cursor:pointer;scroll-margin-block:22px calc(190px + var(--bottom));color:var(--ink)}
+.spend-chart summary::-webkit-details-marker{display:none}
+.spend-chart summary .swatch{width:12px;height:12px;stroke:none}
+.spend-chart .share{font-size:13px;font-weight:500;color:var(--muted,var(--quiet));white-space:nowrap}
+.spend-chart .group-amount{text-align:right;letter-spacing:-.035em;max-width:33vw;overflow-wrap:anywhere}
+.spend-chart summary .chevron{width:14px;height:14px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;fill:none;color:var(--muted,var(--quiet))}
+.spend-chart .group:not([open]) .chevron{transform:rotate(-90deg)}
+.spend-chart .group[open] .purpose{color:var(--pine)}
+.spend-chart .group[open] .group-list{border-top:1px dashed var(--line)}
+@media(max-width:375px){.spend-chart .group summary{gap:6px;font-size:14px;grid-template-columns:11px minmax(0,1fr) auto minmax(69px,max-content) 13px}.spend-chart .share{font-size:12px}}
+@media(min-width:761px){.box .spend-chart:has(.spend-legend){display:grid;grid-template-columns:260px minmax(0,1fr);gap:32px;align-items:start}.box .spend-legend .group:first-child{border:none}}

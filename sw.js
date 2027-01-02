@@ -1,13 +1,15 @@
 'use strict';
 // This worker is confined to the ledger directory. Cache only checked static files.
 const files={
-  "index.html": "2a470d396a6fdc5aeb0b298025f5c89828582a50e631f8a00c9dd6226b1585cb",
-  "app.css": "ad0cb8135e58e0c09a9897661b8ab4f019b3c81bbc76750e0dedd519a957170e",
-  "app.js": "83e6e7ef18b8a9aff81905ecd42f89b658edcedf4a50dffa6bb0a779d4cf050c",
+  "index.html": "97b9b23db60f5dbbae57d80380bef15220f475a7f4995edb17675ec67366bfd5",
+  "app.css": "98f43542c4bdfb0f4d479794b984d9e6a845feb042ecbda6df3a1a82bbc7ca7d",
+  "app.js": "1e052e1bd68ce909a4dbf22677ff16da5bd33c7ee65dfdbd1de94d7be17770c0",
+  "spending.css": "85df62121d961f4d882ade5bd097c7555b28f0551f5abae4afae799f4f8f1550",
+  "spending.js": "5fbe8c01ea040437dbae1b15b7d4e977947133f709b919fdc1de8fa1e99b3d3e",
   "appearance.js": "4618250faadbc726aa4c299b391cbd99a7d48396e48fa0884349458228438c69",
   "store.js": "a5427f8d59ae4f6056ecad0e30ae4542ff6b65d0cf7b1d216742a6b9a137b9bf",
-  "ledger.js": "25608450693196ec640bf634ab19989dd17d76f65ad6339e4150bdfcddcc8a1e",
-  "engine.js": "8ef24c93350a8a4864f6899e3f805350a5746f913187d440bc18681d7425dd7e",
+  "ledger.js": "0983ae0fc620b34134838427ae3b87c805da0135b65b65ea5d20fe11f9542f78",
+  "engine.js": "895a537178ddfa9542d72bb8679a68f508a47a4c89f6fabc04ff6874c6c030c0",
   "jsQR.js": "bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859",
   "manifest.webmanifest": "646732924c616d5ef7015dcd3054fc347e51173ff22a31f57900cd3f1cd687d0",
   "manifest-light.webmanifest": "9139acd240d007772721152fa9aaa111757de6529a1b16bd7f7571138bbee227",

@@ -2,6 +2,7 @@
 // The only executable code is bundled with the app. Incoming text is always data.
 const Book = makeLedger();
 const sourcesByHeader = {'자동통장':'bank','자동BC':'bc','자동신한':'shinhan'};
+const noticeHeader = header => header.trim()==='자동국민'?'자동통장':header.trim();
 const need = (ok, message='저장 형식이 올바르지 않아요. 백업 파일을 확인해 주세요.') => {
   if (!ok) throw new Error(message);
 };
@@ -35,7 +36,10 @@ function validate(state) {
   }
   return state;
 }
-function sourceOf(header){return Object.hasOwn(sourcesByHeader,header) ? sourcesByHeader[header] : 'unknown'}
+function sourceOf(header){
+  const name=noticeHeader(header);
+  return Object.hasOwn(sourcesByHeader,name)?sourcesByHeader[name]:'unknown';
+}
 // Only entries from the same source, month and signed amount can collide.
 // Index before previewing large imports, including on the background write path.
 function indexRows(rows){
@@ -47,15 +51,18 @@ function indexRows(rows){
 }
 function notice(state,text,at,oversized=false){
   const [header,...fields]=text.trim().replace(/\r\n?/g,'\n').split('\n');
-  const source=sourceOf(header.trim()), body=fields.join('\n').trim(), day=at.slice(0,10);
-  const event={id:Book.uid(),at,source,status:'미인식',detail:'첫 줄에 자동통장, 자동BC 또는 자동신한이 필요해요.'};
+  const source=sourceOf(header), body=fields.join('\n').trim(), day=at.slice(0,10);
+  const event={id:Book.uid(),at,source,status:'미인식',detail:'첫 줄은 자동통장(자동국민), 자동BC 또는 자동신한이에요.'};
   if(oversized)event.detail='알림이 너무 길어 거래 내역에서 확인이 필요해요.';
-  else if(source!=='unknown'){
+  else if(source==='shinhan'&&/광고|수신\s*거부|월간\s*리포트/.test(body)){
+    if(/승인|취소|환불|결제\s*완료|사용\s*완료/.test(body))event.detail='안내 문구와 거래 문구가 함께 있어요. 실제 승인·취소 내역을 확인하세요.';
+    else{event.status='안내 제외';event.detail='광고·월간 리포트 안내예요. 소비에 넣지 않았어요.'}
+  }else if(source!=='unknown'){
     const parsed=Book.parse(body,source,day,state.db.rules,true), t=parsed.rows[0];
     if(body==='연결확인'){
       event.status='연결 확인';event.detail='가계부까지 도착했어요. 거래는 추가하지 않았어요.';
     }else if(!t || parsed.skipped || parsed.rows.length!==1){
-      event.detail=!body?'본문이 비어 있어요. 알림 변수를 확인하세요.':source==='bank'?Book.bankHint(body):
+      event.detail=!body?(source==='bc'?'본문이 비어 있어요. 같은 시각의 BC 문자를 확인하세요. 반복되면 단축어에서 메시지의 ‘콘텐츠’를 확인하세요.':'본문이 비어 있어요. 단축어의 알림 제목·부제·본문 변수를 확인하세요.'):source==='bank'?Book.bankHint(body):
         parsed.overseas?'해외 승인·취소의 원화 금액을 확인하세요. 외화는 최종 청구액을 원 단위로 직접 기록하세요.':'승인·취소와 한 건의 금액을 확인하세요.';
     }else{
       const warning = t.date>day||t.date.length!==10 ? '거래 날짜 확인' : t.warn ||
@@ -74,6 +81,7 @@ function notice(state,text,at,oversized=false){
           event.after=parsed.after;event.balance=s.balance;
           if(s.balance!==null)event.detail+=parsed.after===s.balance?' · 잔액 일치':' · 잔액 차이 확인';
         }
+        if(parsed.inferredTransfer)event.detail+=' · 내 계좌 이동으로 추정했어요. 다른 용도라면 거래를 눌러 분류를 바꾸세요.';
       }
     }
   }
@@ -86,31 +94,41 @@ function notice(state,text,at,oversized=false){
 function noticeBlocks(text,day){
   need(text.length<=3000000,'알림 파일을 300만 자 이하로 나누어 주세요.');
   const entries=[];
-  let body=null,at;
-  const invalid=()=>stop('알림 형식을 확인해 주세요. 첫 줄은 #가계부와 날짜·시각, 마지막 줄은 #끝이에요. 이번 파일은 반영하지 않았어요.');
+  let body=null,at,lineNumber=0,start=0;
+  const invalid=(line,reason)=>{
+    const error=Error(`알림 파일 ${line}번째 줄 · ${reason} 이번 파일은 반영하지 않았어요.`);
+    error.name='NoticeFormatError';throw error;
+  };
   for(const line of text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n')){
+    lineNumber++;
     if(!body&&!line.trim())continue;
     if(line.trim().startsWith('#가계부')){
-      if(body)invalid();
+      if(body)invalid(start,'여기서 시작한 알림에 #끝이 없어요.');
       const match=line.trim().match(/^#가계부\s+(20\d\d-\d\d-\d\d)[ T]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
-      if(!match||!Book.validDate(match[1])||match[1]>day)invalid();
+      if(!match||!Book.validDate(match[1]))invalid(lineNumber,'#가계부 뒤의 날짜와 시각을 확인하세요.');
+      if(match[1]>day)invalid(lineNumber,'오늘보다 늦은 날짜예요. 아이폰 날짜를 확인하세요.');
+      start=lineNumber;
       at=match[1]+' '+match.slice(2).join(':');body=[];
-    }else if(!body)invalid();
+    }else if(!body)invalid(lineNumber,'#가계부로 시작하는 알림.txt를 선택하세요.');
     else if(line.trim()==='#끝'){
-      const text=body.join('\n').trim();
-      if(!/^(자동통장|자동신한|자동BC)(?:\n|$)/.test(text))invalid();
-      entries.push({at,text});body=null;
+      const first=body.findIndex(v=>v.trim());
+      if(first<0||sourceOf(body[first])==='unknown')invalid(start+1+Math.max(0,first),'출처는 자동통장(자동국민), 자동신한, 자동BC 중 하나예요.');
+      // Canonicalize only the source, before both WebCrypto and CryptoKit.
+      // Keep empty fields and the rest of the message byte-for-byte for replay.
+      body[first]=noticeHeader(body[first]);
+      entries.push({at,text:body.join('\n').trim()});body=null;
       need(entries.length<=10000,'알림을 1만 건 이하로 나누어 주세요.');
     }else body.push(line);
   }
-  if(body||!entries.length)invalid();
+  if(body)invalid(start,'마지막 알림에 #끝이 없어요. 저장이 끝난 뒤 다시 선택하세요.');
+  if(!entries.length)invalid(1,'알림이 비어 있어요. 알림.txt를 확인하세요.');
   return entries;
 }
 // Same fingerprint on both devices: SHA-256(UTF-8(timestamp + LF + body))
 // plus the occurrence number, even when two notifications share a second.
 function postNotices(state,entries){
   const seen=new Set(state.received||[]),repeats=new Map();
-  const counts={'저장 완료':0,'검토 대기':0,'미인식':0,'연결 확인':0};
+  const counts={'저장 완료':0,'검토 대기':0,'미인식':0,'안내 제외':0,'연결 확인':0};
   let fresh=0;
   for(const {at,text,signature} of entries){
     // WebCrypto runs asynchronously before this command; JavaScriptCore uses CryptoKit.
@@ -241,6 +259,27 @@ function refreshDraft(state){
     }
   }
 }
+// Category colours stay with the purpose even when the ranking changes next month.
+const spendingColors={
+  '음식 및 음료':0x138073,'도서 구입':0x416bc3,'급식비(추정)':0x628439,'기타 학교 납부금':0x977242,
+  '지자체 납부금':0x60568b,'기름값':0x995d40,'교통·시설':0x326ab0,'선물':0xa44883,
+  '게임·상품권':0x7452b7,'생활·차량용품':0x2a7d9c,'의료·미용':0xc44767,'구독료':0x6775a6,
+  '통신비':0x226f59,'보험료':0x875181,'문화·여가':0xb34447,'쇼핑':0x994fb0,
+  '기타 소비':0x576e91,'미분류':0x68767e,'회비':0xb45f17,[Book.feeLabel]:0x46624c,
+};
+function spendingBreakdown(s){
+  const items=[...s.cards,...s.spend.map(t=>({...t,display:Book.categoryLabel(t),amount:-t.amount}))];
+  const grouped=Book.group(items,t=>t.display||Book.categoryLabel(t));
+  // Offset cancellations within their category first. A net credit from a
+  // previous month's purchase reduces net spend, but has no positive sector.
+  const chartTotal=grouped.reduce((n,g)=>n+Math.max(0,g.total),0);
+  const groups=grouped.map(({label:name,total})=>{
+    const pct=total>0?Math.round(1000*total/chartTotal)/10:0;
+    const share=total<=0?'':!pct?'<0.1%':pct===100&&total<chartTotal?'>99.9%':pct+'%';
+    return {name,total,share,tint:spendingColors[name]??spendingColors['미분류']};
+  });
+  return {chartTotal,groups};
+}
 function monthly(db,m){
   const s=Book.summary(db,m), sum=Book.sum;
   return {month:m,opening:s.opening,balance:s.balance,fixed:db.months[m]?.open!==undefined,
@@ -248,7 +287,7 @@ function monthly(db,m){
     shinhan:s.shinhanUsed,goal:s.shinhanGoal,left:s.shinhanLeft,bank:s.bank.length,
     income:sum(s.ins),debit:-sum(s.outs),saving:-sum(s.saves),payment:-sum(s.paid),fees:s.fees,
     sent:-sum(s.sends),spend:sum(s.cards)-sum(s.spend),transfer:-sum(s.outs.filter(r=>r.cat==='계좌 이동')),
-    groups:Book.group([...s.cards,...s.spend.map(t=>({...t,display:Book.categoryLabel(t),amount:-t.amount}))],t=>t.display||Book.categoryLabel(t)).map(g=>({name:g.label,total:g.total})),
+    transferIn:sum(s.ins.filter(r=>r.cat==='계좌 이동')),...spendingBreakdown(s),
     canCarry:Book.summary(db,Book.shift(m,-1)).balance!==null};
 }
 function draftView(state,month){

@@ -109,7 +109,7 @@ progress::-moz-progress-bar {background:var(--accent,var(--pine));border-radius:
 .filters .search {border:none;height:52px}
 .search input {border:0;padding:6px 0;flex:1}
 .pair,.action {min-height:52px;font-size:15.5px;width:100%;position:relative;padding:10px 0}
-.pair+.pair,.pair+.action,.profile+.pair,.event+.event,.group+.group {border-top:1px solid var(--line)}
+.pair+.pair,.pair+.action,.profile+.pair,.event+.event {border-top:1px solid var(--line)}
 .pair .value {text-align:right;color:var(--muted)}
 .action {gap:14px;color:var(--pine);text-align:left}
 .action+.action:before {left:36px}
@@ -129,12 +129,6 @@ progress::-moz-progress-bar {background:var(--accent,var(--pine));border-radius:
 .empty {padding:16px 0;text-align:center;color:var(--muted);font-size:14px}
 .event {padding:14px 0}
 .event p {margin-top:5px}
-.group summary {list-style:none;cursor:pointer;padding:14px 0;font-size:15px}
-.group summary::-webkit-details-marker {display:none}
-.group .head {margin-bottom:8px}
-.group:not([open]) .chevron {transform:rotate(-90deg)}
-.group summary svg {width:16px;color:var(--muted)}
-.group[open]>.row:first-of-type {border-top:1px solid var(--line)}
 .wide {width:100%}
 .chat {max-height:30vh;overflow:auto;display:grid;gap:6px;justify-items:end}
 .chat span {padding:8px 14px;background:var(--fog);border-radius:14px 14px 0 14px}

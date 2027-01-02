@@ -48,7 +48,7 @@
   const blank=text=>`<p class="empty">${text}</p>`;
   const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
   const iphone=/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1;
-  const filter={source:'all',all:false,search:''};
+  const filter={source:'all',all:false,hideTransfers:false,search:''};
   let book,month=current(),page='home',busy=false,backlog=[],timer,camera,registration,installState='오프라인 준비 중',pendingFile;
   const pageSize=100;
 
@@ -136,22 +136,22 @@
     const query=filter.search.trim().toLowerCase().replaceAll(',','');
     const accepts=r=>(filter.source==='all'||filter.source===r.source)&&(!query||
       [r.name,sources[r.source],Book.categoryLabel(r),r.date,r.amount+'원',r.overseas?'해외':'',r.fee?`${Book.feeLabel} ${r.fee}원`:''].join(' ').toLowerCase().includes(query));
-    const waiting=book.waiting.filter(accepts),list=book.rows.filter(r=>(filter.all||r.date.startsWith(month))&&accepts(r));
+    const waiting=book.waiting.filter(accepts),list=book.rows.filter(r=>(filter.all||r.date.startsWith(month))&&accepts(r)&&(!filter.hideTransfers||r.cat!=='계좌 이동'));
     return `${waiting.length?`<h3>미반영 · 검토 대기</h3><section class="panel list">${rows(waiting,count)}</section>`:''}
       <h3>기록 ${list.length}건 · 누르면 수정</h3><section class="panel list">${rows(list,count)}</section>`;
   }
   function historyPage(){
     return `<section class="panel filters">${bar()}
       <div class="segments" role="group" aria-label="거래 출처">${Object.entries({all:'전체',shinhan:'신한',mom:'엄마',bc:'BC',bank:'국민'}).map(([k,v])=>btn('filter',v,'',`data-source="${k}" aria-pressed="${filter.source===k}"`)).join('')}</div>
-      ${toggle('all','이전 달 포함 전체 기간',filter.all)}<label class="search">${icon('search')}<input type="search" id="search" placeholder="거래처, 분류, 금액 검색" aria-label="거래 검색" autocomplete="off" value="${esc(filter.search)}"></label></section>
+      ${toggle('all','이전 달 포함 전체 기간',filter.all)}${['all','bank'].includes(filter.source)?toggle('hide-transfers','내 계좌 이동 숨기기',filter.hideTransfers):''}
+      <label class="search">${icon('search')}<input type="search" id="search" placeholder="거래처, 분류, 금액 검색" aria-label="거래 검색" autocomplete="off" value="${esc(filter.search)}"></label></section>
       <div class="stack" id="results">${historyList()}</div>`;
   }
   function analysis(){
     const s=book.summary;
-    return `<section class="panel filters">${bar()}${metric('이달의 소비',won(s.spend))}</section>
-      <h3>목적별 소비 · 카드 승인과 통장 생활비, 회비${s.fees?', 수수료':''}</h3>
-      <section class="panel list">${s.groups.map((g,i)=>`<details class="group" data-index="${i}"><summary><span class="head"><b class="stretch">${esc(g.name)}</b><b>${won(g.total)}</b>${icon('down','chevron')}</span>${progress(g.total,s.spend)}</summary><div class="group-list"></div></details>`).join('')||blank('소비를 기록하면 여기에 모여요.')}</section>
-      <h3>소비와 따로 보는 돈</h3><section class="panel list">${metric(s.fees?'카드 대금 원금':'카드 대금',won(s.payment-s.fees))}${metric('내 계좌 이동 · 출금',won(s.transfer))}${metric('송금',won(s.sent))}${metric('저축·투자·계 납입',won(s.saving))}</section>`;
+    return `<section class="panel filters">${bar()}${spendingChart(s,won,esc)}</section>
+      ${s.groups.length?`<p class="hint">카드 사용액과 통장 생활비, 회비${s.fees?', 수수료':''}를 합쳤어요. 항목을 누르면 거래를 볼 수 있어요.</p>`:''}
+      <h3>소비와 따로 보는 돈</h3><section class="panel list">${metric(s.fees?'카드 대금 원금':'카드 대금',won(s.payment-s.fees))}${metric('내 계좌 이동 · 출금',won(s.transfer))}${s.transferIn?metric('내 계좌 이동 · 입금',won(s.transferIn)):''}${metric('송금',won(s.sent))}${metric('저축·투자·계 납입',won(s.saving))}</section>`;
   }
   function groupList(group,count){
     const g=book.summary.groups[+group.dataset.index];
@@ -173,9 +173,9 @@
       <section class="panel list">${metric('홈 화면판','<span id="offline">'+esc(installState)+'</span>')}${action('refresh','refresh','저장본 다시 확인')}${action('update','load',registration?.waiting?'새 버전 적용':'업데이트 확인')}</section>`;
   }
   function render(){
-    const oldGroup=$('.group[open]')?.dataset.index;
+    const expanded=$('.spend-chart')?.dataset.month===month?new Set(Array.from(main.querySelectorAll('.group[open] .purpose'),el=>el.textContent)):null;
     main.innerHTML=(titles[page]?`<h1>${titles[page]}</h1>`:'')+({home,history:historyPage,analysis,manage})[page]();
-    if(page==='analysis'&&oldGroup!=null){const g=$(`.group[data-index="${oldGroup}"]`);if(g)g.open=true}
+    if(page==='analysis'&&expanded)for(const g of main.querySelectorAll('.group'))if(expanded.has(g.querySelector('.purpose').textContent))g.open=true;
     tabs.innerHTML=Object.entries(menu).map(([key,label])=>btn('tab',icon(key)+label,'',`data-key="${key}" ${key===page?'aria-current="page"':''}`)).join('');
     tabs.hidden=false;
   }
@@ -212,7 +212,7 @@
          action('bc-message','chat','결제 문자 붙여넣기')+
          (month===current()?action('prepay','bank','오늘 낸 카드 대금 기록'):'')+
          '<p class="note">국민은행에 출금이 있으면 그 내역을 누르세요. ‘카드 대금’에서 이번에 낸 승인을 모두 고르면 차액만 출금일의 수수료로 더해요.</p>',
-      shinhan:metric('승인 − 취소',won(s.shinhan))+metric('여행 전 목표까지',won(s.left))+`<p class="note">승인일 기준 월 ${won(s.goal)} 목표예요. 실제 실적은 카드사 기준에 따라 달라요. 다른 통장에서 결제해요.</p>`,
+      shinhan:metric('승인 − 취소',won(s.shinhan))+metric('여행 전 목표까지',won(s.left))+action('shinhan-message','chat','결제 알림 붙여넣기')+`<p class="note">승인일 기준 월 ${won(s.goal)} 목표예요. 실제 실적은 카드사 기준에 따라 달라요. 다른 통장에서 결제해요.</p>`,
       saving:metric('이번 달 납입',won(s.saving)),
     }[key];
     show(labels[key],`<section class="panel list" id="detail" data-source="${key}">${metric(month,btn('add',icon('plus')+' 기록','plain',`data-source="${key}"`))}${text}</section>
@@ -225,7 +225,7 @@
     const byId=new Map(book.rows.map(t=>[t.id,t]));
     show('수신 기록',`<div id="events" class="stack">
       ${book.waiting.length?`<h3>검토 대기 · 눌러서 반영하거나 제외하세요</h3><section class="panel list">${rows(book.waiting,count)}</section>`:''}
-      ${book.missed?`<section class="panel stack"><b>미인식 ${book.missed}건</b><p>잔액만 있거나 가려진 알림도 포함돼요. 원래 거래를 확인한 뒤 빠진 거래만 직접 기록하세요.</p>${btn('add','누락된 거래 직접 기록','primary')}${btn('clear','미인식 건수 확인했어요')}</section>`:''}
+      ${book.missed?`<section class="panel stack"><b>미인식 ${book.missed}건</b><p>아래 시각과 원래 알림을 비교하세요. 같은 파일을 다시 골라도 미인식 건은 다시 처리하지 않아요. 내역과 검토 대기에 없는 거래만 추가하세요.</p>${btn('add','누락된 거래 직접 기록','primary')}${btn('clear','미인식 건수 확인했어요')}</section>`:''}
       <h3>출처별 최근 수신</h3><section class="panel list">${['bank','bc','shinhan'].map(k=>{
         const e=book.events.find(e=>e.source===k);
         return metric(sources[k],`<small>${e?esc(e.at.slice(5))+' · '+esc(e.status):'아직 수신 전'}</small>`);
@@ -235,20 +235,21 @@
         return `<div class="event"><b>${sources[e.source]||'알림'} · ${esc(e.status)}</b><small>${esc(e.at)}</small>${t?btn('edit',esc(t.name)+' · '+won(t.amount),'plain',`data-id="${t.id}"`):''}<p>${esc(e.detail)}</p>${e.after==null?'':`<small>알림 잔액 ${won(e.after)}</small>`}</div>`;
       }).join('')||blank('아직 읽은 알림이 없어요.')}</section></div>`,btn('notices','알림 파일 반영','primary wide'));
   }
-  function bcMessage(){
-    show('결제 문자 붙여넣기',`<section class="panel fields"><label>BC카드 승인·취소 문자 한 건<textarea id="bc-text" placeholder="여기를 길게 눌러 붙여넣으세요." autocomplete="off" autocorrect="off" spellcheck="false"></textarea></label>
-      <small>자동화를 켜기 전에 받은 문자도 읽을 수 있어요. 다음 화면에서 날짜와 금액을 확인한 뒤 저장하세요.</small>
-      <p class="note">해외 결제는 원화(KRW) 금액을 읽어요. 외화는 최종 원화 청구액을 확인한 뒤 BC카드 → ＋ 기록에서 직접 넣어 주세요.</p></section>`,
-      btn('read-bc','내용 확인','primary wide'),true);
+  function cardMessage(source){
+    const bc=source==='bc',kind=bc?'문자':'알림';
+    show(`결제 ${kind} 붙여넣기`,`<section class="panel fields"><label>${sources[source]} 승인·취소 ${kind} 한 건<textarea id="${source}-text" placeholder="여기를 길게 눌러 붙여넣으세요." autocomplete="off" autocorrect="off" spellcheck="false"></textarea></label>
+      <small>내역과 검토 대기에 없는 거래만 넣으세요. 다음 화면에서 날짜와 금액을 확인한 뒤 저장하세요.</small>
+      <p class="note">${bc?'해외 결제는 원화(KRW) 금액을 읽어요. 외화는 최종 원화 청구액을 확인한 뒤 BC카드 → ＋ 기록에서 직접 넣어 주세요.':'알림.txt에서 승인·취소 내용만 복사하세요. #가계부, 자동신한, #끝과 다른 안내는 빼 주세요.'}</p></section>`,
+      btn('read-'+source,'내용 확인','primary wide',`data-source="${source}"`),true);
   }
-  function readBC(){
-    const parsed=Book.parse($('#bc-text').value,'bc',today(),book.rules,true),row=parsed.rows[0];
-    need(row&&!parsed.skipped,'문자에서 원화 승인·취소 한 건을 읽지 못했어요. BC카드 → ＋ 기록에서 직접 넣어 주세요.');
-    if(parsed.undated){row.date='';row.warn='문자에 날짜가 없어요. 실제 거래일을 입력하세요.'}
-    else if(row.date>today())row.warn='문자 날짜가 오늘보다 늦어요. 거래일을 확인하세요.';
+  function readCard(source){
+    const parsed=Book.parse($('#'+source+'-text').value,source,today(),book.rules,true),row=parsed.rows[0];
+    need(row&&!parsed.skipped,`원화 승인·취소 한 건을 읽지 못했어요. ${sources[source]} → ＋ 기록에서 직접 넣어 주세요.`);
+    if(parsed.undated){row.date='';row.warn='날짜가 없어요. 실제 거래일을 입력하세요.'}
+    else if(row.date>today())row.warn='오늘보다 늦은 날짜예요. 거래일을 확인하세요.';
     else if(Book.duplicate(book.rows,row)||Book.duplicate(book.waiting,row))row.warn='중복 후보 · 같은 거래라면 저장하지 마세요.';
-    back(); // Discard the pasted text; return to BC details after saving.
-    edit(null,'bc',{prefill:row});
+    back(); // Discard the pasted text; return to card details after saving.
+    edit(null,source,{prefill:row});
   }
   function edit(original,src,{prepay=false,prefill}={}){
     const filled=original||prefill;
@@ -263,7 +264,8 @@
       <label>거래처<input name="name" autocorrect="off" maxlength="60" value="${esc(r.name)}"></label>
       <label>분류<select name="category"></select></label>${toggle('remember','같은 거래처의 분류 기억',false)}
       ${toggle('overseas','BC 해외결제',!!r.overseas)}
-      <p class="note" id="bank-tip">내 계좌로 보낸 돈은 ‘계좌 이동’, BC 선결제는 ‘카드 대금’이에요. 모임 회비는 거래처에 ‘회비’를 넣고 ‘송금’을 고르세요.</p></section>
+      <p class="note" id="bank-tip">내 통장끼리 주고받은 돈은 ‘계좌 이동’이에요. 국민은행 잔액에는 반영하고 소비에서는 빼요. 토스 이체는 이름이 일부 일치하면 내 계좌로 추정할 수 있으니 분류를 확인하세요.</p>
+      <p class="note" id="debit-tip">BC 선결제는 ‘카드 대금’이에요. 모임 회비는 거래처에 ‘회비’를 넣고 ‘송금’을 고르세요.</p></section>
       <section class="panel fields" id="settlement" hidden>
         <div class="head"><b>BC 승인 연결</b>${btn('unlink','연결 해제','plain','hidden')}</div>
         <small>이번 출금으로 전액 낸 승인만 모두 고르세요. 일부만 납부했거나 차액이 수수료가 아니면 선택하지 마세요.</small>
@@ -307,7 +309,8 @@
     const f=$('#editor'),box=$('#settlement'),search=$('#bc-search'),list=$('#bc-choices');
     const {debit,eligible,selected,principal,fee,amount,date,issue}=settlement(f);
     const original=getRow(f.dataset.id),n=selected.length;
-    $('#bank-tip').hidden=!debit||eligible;
+    $('#bank-tip').hidden=$('#source').value!=='bank'||eligible;
+    $('#debit-tip').hidden=!debit||eligible;
     box.hidden=!eligible&&!n;
     $('[form=editor]').textContent=n&&!issue?`승인 ${n}건 · 수수료 ${won(fee)} 저장`:original?.bcIds&&!n?'연결 해제하고 저장':original?.warn?'확인하고 장부에 반영':'저장하기';
     if(box.hidden)return;
@@ -431,12 +434,20 @@
     try{text=new TextDecoder(encoding,{fatal:true}).decode(data)}catch{
       try{text=new TextDecoder('euc-kr',{fatal:true}).decode(data)}catch{throw Error('읽을 수 없는 글자가 있어요. UTF-8로 저장하세요.')}
     }
-    text=text.trim();
     if(job.mode!=='notices'){
+      text=text.trim();
       const seed=file.name.normalize('NFC')==='시작장부.json'&&text.startsWith('{')&&isStarter(text);
       return stage(text,seed?'seed':/\.json$/i.test(file.name)?'backup':'text',job.source);
     }
-    const result=await store.notices(text,month);
+    let result;
+    try{result=await store.notices(text,month)}catch(e){
+      if(e.name!=='NoticeFormatError')throw e;
+      show('알림 파일 확인',`<section class="panel stack"><b>${esc(e.message)}</b>
+        <p>나의 iPhone → 가계부 → 알림.txt를 선택했는지 확인하세요. 파일을 쓰는 중이라면 잠시 후 다시 고르세요.</p>
+        <p>각 알림은 #가계부와 날짜·시각으로 시작하고 #끝으로 끝나요. 제목과 부제는 비어도 돼요. 원본을 지우지 마세요.</p>
+        ${btn('guide','자동 기록 연결 방법')}</section>`,btn('notices','알림 파일 다시 선택','primary wide'));
+      return;
+    }
     book=result.view;render();
     if(sheet.open)events();
     flash(book.notify?result.message.split(' · 장부 ')[0]:result.message);
@@ -550,13 +561,14 @@
       <p>파일 추가 다음에 마지막으로 <b>텍스트</b> 동작을 넣고 <b>OK</b>만 적어요. ⓘ → 개인정보 보호 → 잠겨 있는 동안 실행 허용을 확인하세요. 재시동한 뒤에는 한 번 잠금을 풀어 주세요.</p></section>
       <section class="panel stack"><h2>2. 자동화별로 연결하기</h2><p>단축어 → 자동화 → 기존 알림을 켜고 ‘즉시 실행’이 보이면 선택하세요. ‘텍스트’는 유지하고 예전 스크립트 실행을 지워요. ‘단축어 실행’ → <b>가계부 모으기</b> → 입력으로 바로 위 텍스트 결과를 선택하세요.</p>
       <b>KB스타뱅킹 · 주거래 통장 하나</b><p>알림을 수신할 앱은 <b>KB스타뱅킹</b>만 고르고 ‘필터 추가’는 비워 두세요. ‘제목에 결제 포함’을 넣으면 일반 입금과 출금이 빠질 수 있어요.</p>
-      <pre>자동통장\n[제목]\n[부제]\n[본문]</pre><small>첫 줄은 직접 쓰고, 아래 세 줄은 수신한 알림의 파란색 변수예요. 부제는 비어 있어도 돼요. KB스타뱅킹 → 전체메뉴 → 환경설정 → 알림설정 → 입출금 → 입출금 전체 · 금액 미지정 · 실시간.</small>
-      <b>신한 SOL페이 · 전체 결제 알림</b><pre>자동신한\n[제목]\n[부제]\n[본문]</pre><small>마이 → 카드관리 → 카드사용알림 → 앱 알림 → 전체 결제.</small>
+      <pre>자동통장\n[제목]\n[부제]\n[본문]</pre><small>‘자동국민’도 같은 국민은행으로 읽어요. 아래 세 줄은 수신한 알림의 파란색 변수예요. KB스타뱅킹 → 전체메뉴 → 환경설정 → 알림설정 → 입출금 → 입출금 전체 · 금액 미지정 · 실시간.</small>
+      <b>신한 SOL페이 · 전체 결제 알림</b><pre>자동신한\n[제목]\n[부제]\n[본문]</pre><small>마이 → 카드관리 → 카드사용알림 → 앱 알림 → 전체 결제. 제목·부제가 비어도 본문에 승인·취소와 금액이 있으면 읽어요. 광고·월간 리포트는 지울 필요 없어요.</small>
       <b>BC카드 · 국내와 해외 승인 문자</b><pre>자동BC\n[메시지의 콘텐츠]</pre><small>메시지 대화 상단에서 실제 발신번호를 확인하세요. 국내·해외 번호가 다르면 같은 자동화의 ‘보낸 사람’에 둘 다 추가하고, 취소도 받도록 ‘메시지 포함 내용’은 비워 두세요.</small>
       <small>설정 전 받은 문자는 한눈에 → BC카드 → 결제 문자 붙여넣기에서 한 건씩 추가하세요. 해외 원화(KRW) 승인은 문자 금액을 유지해요. 수수료가 붙으면 BC카드 → 국민은행 카드 대금에서 출금을 누르고 이번에 낸 승인을 모두 연결하세요.</small></section>
       <section class="panel stack"><h2>3. 금액 없이 시험하기</h2><p>시험용 단축어의 ‘텍스트’에 아래 두 줄을 쓰고 ‘단축어 실행’으로 가계부 모으기에 전달하세요. 처음에는 잠금을 풀고 실행해 폴더 접근을 허용해 주세요.</p>
       <pre>자동통장\n연결확인</pre><p>아래 버튼으로 알림.txt를 선택해 ‘연결 확인’이 뜨는지 보세요. 다시 같은 파일을 고르면 ‘추가 0건’이 정상이에요. 실제 잠금 중 수신은 다음 은행 알림 때 파일과 수신 기록을 함께 확인하세요.</p>
       <p class="note">은행 알림 자체가 없다면 KB 알림설정과 iPhone 알림 센터를, 알림은 왔지만 파일에 없다면 자동화와 폴더 권한을 확인하세요. 파일에 있는데 잔액이 그대로라면 관리 → 수신 기록에서 검토 대기·미인식을 확인하세요.</p>
+      <p class="note">미인식이면 수신 시각과 원문을 대조하세요. 내역과 대기함에 없는 결제만 신한카드 → 결제 알림 붙여넣기 또는 BC카드 → 결제 문자 붙여넣기로 확인하세요. 본문이 빈 BC 알림은 메시지 앱의 원문을 확인하세요.</p>
       ${btn('notices','알림 파일 반영','primary')}</section>`);
   }
   function trial(){
@@ -584,8 +596,9 @@
       case 'filter':filter.source=source;render();break;
       case 'more':more(target);break;
       case 'detail':detail(source);break;
-      case 'bc-message':bcMessage();break;
-      case 'read-bc':readBC();break;
+      case 'bc-message':cardMessage('bc');break;
+      case 'shinhan-message':cardMessage('shinhan');break;
+      case 'read-bc':case 'read-shinhan':readCard(source);break;
       case 'prepay':edit(null,'bank',{prepay:true});break;
       case 'payment':back();edit(getRow(id));break;
       case 'bc-select':{
@@ -660,6 +673,7 @@
     if(field.matches('#editor [name=category]'))refreshSettlement();
     switch(field.id){
       case 'all':filter.all=field.checked;$('#results').innerHTML=historyList();break;
+      case 'hide-transfers':filter.hideTransfers=field.checked;$('#results').innerHTML=historyList();break;
       case 'older':detail('bank',field.checked);break;
       case 'auto':$('#budget').elements.opening.parentElement.hidden=field.checked;break;
       case 'carry':$('#prediction').textContent=won(field.checked?book.draft.carryBalance:book.draft.balance);break;
