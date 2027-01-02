@@ -163,6 +163,10 @@ dialog::backdrop {background:#0619174d}
 .select-row .entry {padding:13px 0}
 .select-row:last-child {border:none}
 .select-row .time {font-size:12px}
+.approval {min-height:60px;padding:9px 0;font-size:14px}
+.approval[aria-pressed=true] {color:var(--pine)}
+.approval small {margin-top:3px}
+#fee-preview {font-weight:650}
 .result {white-space:pre-wrap;background:var(--fog);color:var(--pine);border-radius:12px;padding:12px}
 .result:empty {display:none}
 #status,.toast {border-radius:17px;color:white;position:fixed;z-index:4;bottom:calc(85px + var(--bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:min(500px,91%);padding:12px 18px;text-align:center;white-space:pre-line;background:#143d3bf7;box-shadow:0 5px 24px #0619171a;font-size:14px;pointer-events:none}

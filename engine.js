@@ -7,7 +7,8 @@ const need = (ok, message='저장 형식이 올바르지 않아요. 백업 파�
 };
 const monthOf = day => day.slice(0,7);
 const isMonth = m => Book.validDate(m) && m.length===7;
-const rowFields = r => ({id:r.id,source:r.source,date:r.date,time:r.time||'',name:r.name,amount:r.amount,cat:r.cat});
+const rowFields = r => ({id:r.id,source:r.source,date:r.date,time:r.time||'',name:r.name,amount:r.amount,cat:r.cat,
+  overseas:r.overseas,bcIds:r.bcIds,fee:r.fee});
 const same = (a,b) => JSON.stringify(rowFields(a))===JSON.stringify(rowFields(b));
 const amountText = n => n===null ? '시작 잔액 미설정' : String(n).replace(/\B(?=(\d{3})+(?!\d))/g,',')+'원';
 const stop = message => { throw new Error(message) };
@@ -24,7 +25,7 @@ function validate(state) {
   need(Number.isSafeInteger(state.missed) && state.missed>=0 && Array.isArray(state.events) && Array.isArray(state.waiting));
   const ids=new Set(state.db.rows.map(t=>t.id));
   for(const r of state.waiting){
-    need(Book.validRow(r)&&!ids.has(r.id)&&typeof r.warn==='string');ids.add(r.id);
+    need(Book.validRow(r)&&!r.bcIds&&!ids.has(r.id)&&typeof r.warn==='string');ids.add(r.id);
   }
   if(state.draft){
     if(state.draft.received!==undefined)checkReceived(state.draft.received);
@@ -68,7 +69,7 @@ function notice(state,text,at,oversized=false){
         state.db.rows.push(rowFields(t));event.status='저장 완료';
         const m=monthOf(t.date), s=Book.summary(state.db,m);
         event.detail=source==='bank'?(s.balance===null?'거래 저장 · 시작 잔액 필요':'통장 반영 · '+amountText(s.balance)):
-          parsed.overseas?'해외 원화 거래 · 문자 금액 기준이에요. 최종 청구액과 다르면 이 거래를 수정하세요.':'카드 내역 반영 · 국민은행 별도';
+          parsed.overseas?'해외 원화 거래 · 문자 금액 기준이에요. 수수료는 국민은행 카드 대금에서 승인을 연결하세요.':'카드 내역 반영 · 국민은행 별도';
         if(source==='bank' && parsed.after!==undefined){
           event.after=parsed.after;event.balance=s.balance;
           if(s.balance!==null)event.detail+=parsed.after===s.balance?' · 잔액 일치':' · 잔액 차이 확인';
@@ -128,7 +129,7 @@ function postNotices(state,entries){
 function backup(input){
   const source=input.db||input, db=Book.checked(source), pending=source.review4 || input.pending || {};
   const waiting=pending.rows??[], missed=pending.missed??0;
-  need(Array.isArray(waiting)&&waiting.every(Book.validRow)&&Number.isSafeInteger(missed)&&missed>=0);
+  need(Array.isArray(waiting)&&waiting.every(r=>Book.validRow(r)&&!r.bcIds)&&Number.isSafeInteger(missed)&&missed>=0);
   return {rows:db.rows,waiting,missed,received:pending.received,settings:{format:'hanoon-1',months:db.months,rules:db.rules,reference:db.reference}};
 }
 function makeDraft(state,cmd,day){
@@ -245,7 +246,7 @@ function monthly(db,m){
   return {month:m,opening:s.opening,balance:s.balance,fixed:db.months[m]?.open!==undefined,
     limit:s.limit,hold:s.hold,bc:sum(s.bc),mom:sum(s.mom),remaining:s.remaining,
     shinhan:s.shinhanUsed,goal:s.shinhanGoal,left:s.shinhanLeft,bank:s.bank.length,
-    income:sum(s.ins),debit:-sum(s.outs),saving:-sum(s.saves),payment:-sum(s.paid),
+    income:sum(s.ins),debit:-sum(s.outs),saving:-sum(s.saves),payment:-sum(s.paid),fees:s.fees,
     sent:-sum(s.sends),spend:sum(s.cards)-sum(s.spend),transfer:-sum(s.outs.filter(r=>r.cat==='계좌 이동')),
     groups:Book.group([...s.cards,...s.spend.map(t=>({...t,display:Book.categoryLabel(t),amount:-t.amount}))],t=>t.display||Book.categoryLabel(t)).map(g=>({name:g.label,total:g.total})),
     canCarry:Book.summary(db,Book.shift(m,-1)).balance!==null};
@@ -264,9 +265,27 @@ function draftView(state,month){
   }
   return {...d,settings:undefined,received:undefined,canCarry,carryBalance,issue,balance:base.balance,count:preview.db.rows.length};
 }
+function visibleRows(rows,m){
+  const paidBy=new Map();
+  for(const p of rows)if(p.bcIds)for(const id of p.bcIds)paidBy.set(id,p.id);
+  // Only prompt for review. A KB total cannot establish which purchases were
+  // settled or distinguish a fee from another outstanding authorization.
+  const since=Book.shift(m,-2);
+  const abroad=rows.filter(t=>t.overseas&&t.amount>0&&!paidBy.has(t.id)&&t.date>=since&&monthOf(t.date)<=m)
+    .sort((a,b)=>a.date.localeCompare(b.date));
+  const payments=rows.filter(t=>Book.bcPayment(t)&&!t.bcIds&&monthOf(t.date)===m).sort((a,b)=>a.date.localeCompare(b.date));
+  const check=new Set();
+  let i=0,smallest=Infinity;
+  for(const p of payments){
+    while(i<abroad.length&&abroad[i].date<=p.date)smallest=Math.min(smallest,abroad[i++].amount);
+    if(smallest < -p.amount)check.add(p.id);
+  }
+  return rows.map(t=>({...rowFields(t),label:Book.categoryLabel(t),paymentID:paidBy.get(t.id),
+    bcPayment:Book.bcPayment(t)||undefined,checkFee:check.has(t.id)||undefined}));
+}
 function view(state,m){
   const db=state.db;
-  return {version:state.version,summary:monthly(db,m),rows:db.rows.map(t=>({...rowFields(t),label:Book.categoryLabel(t)})),
+  return {version:state.version,summary:monthly(db,m),rows:visibleRows(db.rows,m),
     waiting:state.waiting,events:state.events,missed:state.missed,draft:draftView(state,m),notify:state.notify,
     rules:db.rules,cards:Book.cardCats,deposits:Book.deposits,debits:Book.categories('bank',-1),savings:Book.savingCats};
 }
@@ -287,6 +306,10 @@ function saveRow(state,c,day){
   if(c.original){
     const old=index>=0?db.rows[index]:state.waiting[waiting];
     need(old&&same(old,c.original)&&t.id===c.original.id,'그사이 거래가 바뀌었어요. 다시 열어 주세요.');
+    if(old.bcIds&&!t.bcIds)need(c.unlink,'연결을 해제하려면 카드 대금에서 ‘연결 해제’를 눌러 주세요.');
+    if(old.source==='bc'&&(t.amount!==old.amount||t.source!=='bc')){
+      need(!db.rows.some(p=>p.bcIds?.includes(t.id)),'먼저 국민은행 카드 대금에서 이 승인의 연결을 해제하세요.');
+    }
   }else need(index===-1&&waiting===-1);
   if(index<0&&!c.confirm && (Book.duplicate(db.rows,t)||Book.duplicate(state.waiting.filter(r=>r.id!==t.id),t)))stop(duplicateMsg);
   if(index>=0)db.rows[index]=t;else db.rows.push(t);
@@ -297,7 +320,8 @@ function saveRow(state,c,day){
   }
   const m=monthOf(t.date), s=Book.summary(db,m);
   return (index<0?'저장':'수정')+' 완료 · '+m+' '+Book.sources[t.source]+' · '+
-    (t.source==='bank'?amountText(s.balance):t.source==='mom'?'한도 남음 '+amountText(s.remaining):t.source==='shinhan'?'목표까지 '+amountText(s.shinhanLeft):'보류 '+amountText(s.hold));
+    (t.source==='bank'?amountText(s.balance):t.source==='mom'?'한도 남음 '+amountText(s.remaining):t.source==='shinhan'?'목표까지 '+amountText(s.shinhanLeft):'보류 '+amountText(s.hold))+
+    (t.bcIds?' · 승인 '+t.bcIds.length+'건 연결 · 수수료 '+amountText(t.fee):'');
 }
 function runBook(raw,request,at,preparedNotices){
   try{
@@ -332,6 +356,7 @@ function runBook(raw,request,at,preparedNotices){
       case 'mom':case 'save':message=saveRow(state,c,day);break;
       case 'remove':{
         const list=c.queue?state.waiting:db.rows;
+        need(!db.rows.some(p=>p.bcIds?.includes(c.row.id)),'먼저 국민은행 카드 대금에서 이 승인의 연결을 해제하세요.');
         const i=list.findIndex(r=>same(r,c.row));need(i>=0,'바뀐 거래예요. 다시 열어 주세요.');list.splice(i,1);
         message=c.queue?'대기함에서 제외했어요.':'거래 삭제 완료 · '+amountText(Book.summary(db,m).balance);break;
       }

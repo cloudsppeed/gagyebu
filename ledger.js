@@ -106,7 +106,28 @@ function makeLedger() {
       .sort((a,b)=>b.total-a.total);
   }
   const barSize=g=>cardKeys.reduce((n,k)=>n+Math.max(0,g[k]),0);
-  const affectsHold=t=>t.source==='bc'||(t.source==='bank'&&t.cat==='카드 대금'&&!/신한(?:은행|카드|체크)/.test(norm(t.name)));
+  const bcPayment=t=>t.source==='bank'&&t.amount<0&&t.cat==='카드 대금'&&!/신한(?:은행|카드|체크)/.test(norm(t.name));
+  const affectsHold=t=>t.source==='bc'||bcPayment(t);
+  const feeLabel='해외결제 수수료';
+  const validID=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
+  // A link settles whole authorizations. Verify the confirmed difference on
+  // every write/restore rather than silently repricing a fee after an edit.
+  function checkPayments(rows){
+    const payments=rows.filter(t=>t.bcIds);
+    if(!payments.length)return;
+    const byID=new Map(rows.map(t=>[t.id,t])),used=new Set();
+    for(const p of payments){
+      let principal=0;
+      for(const id of p.bcIds){
+        const a=byID.get(id);
+        if(!a||a.source!=='bc'||a.amount<=0)throw Error('카드 대금에 연결한 BC 승인이 없어요. 승인도 함께 선택하거나 출금에서 연결을 먼저 해제하세요.');
+        if(used.has(id))throw Error('이미 카드 대금에 연결한 BC 승인이에요. 같은 승인은 한 번만 연결할 수 있어요.');
+        if(a.date>p.date)throw Error('국민은행 출금일 이후의 승인은 연결할 수 없어요. 날짜를 확인해 주세요.');
+        used.add(id);principal+=a.amount;
+      }
+      if(principal+p.fee!==-p.amount)throw Error('연결된 BC 승인 합계와 수수료가 출금액과 달라요. 카드 대금에서 연결을 확인하세요.');
+    }
+  }
   function summary(db,m) {
     const rows=db.rows.filter(t=>t.date.startsWith(m)), bank=rows.filter(t=>t.source==='bank');
     const cards=rows.filter(t=>t.source!=='bank'), bc=cards.filter(t=>t.source==='bc'), mom=cards.filter(t=>t.source==='mom');
@@ -115,7 +136,9 @@ function makeLedger() {
     const ins=bank.filter(t=>t.amount>0), outs=bank.filter(t=>t.amount<0);
     const saves=outs.filter(t=>savingCats.includes(t.cat));
     const paid=outs.filter(t=>t.cat==='카드 대금');
-    const spend=outs.filter(t=>cardCats.includes(t.cat)||isDues(t));
+    // A fee is a spending slice of the existing debit, never a second bank row.
+    const fees=paid.filter(t=>t.fee).map(t=>({source:'bank',cat:feeLabel,amount:-t.fee}));
+    const spend=outs.filter(t=>cardCats.includes(t.cat)||isDues(t)).concat(fees);
     const sends=outs.filter(t=>t.cat==='송금'&&!isDues(t));
     const months=Object.keys(db.months).filter(k=>k<=m).sort().reverse();
     const anchor=f=>months.find(k=>db.months[k][f]!==undefined);
@@ -130,7 +153,7 @@ function makeLedger() {
       (!holdKey || t.date>=holdKey) && !included.has(t.id));
     // A payment missing its clock must not be applied ahead of the same day's purchases.
     const daily=new Map();
-    for(const t of changes)daily.set(t.date,(daily.get(t.date)||0)+t.amount);
+    for(const t of changes)daily.set(t.date,(daily.get(t.date)||0)+t.amount+(t.fee||0));
     for(const day of [...daily.keys()].sort())hold=Math.max(0,hold+daily.get(day));
     const balance=opening===null?null:opening+sum(bank), own=balance===null?null:balance-hold;
     const remaining=Math.min(limit,Math.max(0,limit-sum(mom)));
@@ -138,13 +161,16 @@ function makeLedger() {
     const previous=last.length?sum(last):db.reference[prior];
     // The budget is the recorded KB balance. Holds and card limits are separate indicators.
     return {rows,bank,ins,outs,cards,bc,shinhan,shinhanGoal,shinhanUsed,shinhanLeft,mom,paid,saves,spend,sends,opening,limit,hold,holdKey,balance,own,remaining,
-      total:balance,previous,shared:sum(ins.filter(t=>t.cat==='N빵 정산금'))};
+      total:balance,fees:-sum(fees),previous,shared:sum(ins.filter(t=>t.cat==='N빵 정산금'))};
   }
   function validRow(t) {
-    return t && typeof t.id==='string' && /^[a-zA-Z0-9_-]{1,100}$/.test(t.id) && validDate(t.date)
+    return t && validID(t.id) && validDate(t.date)
       && (!t.time || typeof t.time==='string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t.time))
       && Object.keys(sources).includes(t.source) && typeof t.name==='string' && !!t.name.trim() && t.name.length<=60
-      && amountOK(t.amount) && t.amount!==0 && categories(t.source,t.amount).includes(t.cat);
+      && amountOK(t.amount) && t.amount!==0 && categories(t.source,t.amount).includes(t.cat)
+      && (t.overseas===undefined || t.source==='bc'&&t.overseas===true)
+      && (t.bcIds===undefined&&t.fee===undefined || bcPayment(t)&&t.date.length===10&&Array.isArray(t.bcIds)
+        && t.bcIds.length>0&&t.bcIds.every(validID)&&amountOK(t.fee)&&t.fee>=0&&t.fee < -t.amount);
   }
   function checked(db) {
     const bad=()=>{throw new Error('한눈 가계부 백업 파일의 형식이나 금액을 확인해 주세요.')};
@@ -160,6 +186,7 @@ function makeLedger() {
     const ids=new Set();
     for(const t of db.rows) {if(!validRow(t) || ids.has(t.id))bad();ids.add(t.id)}
     if(db.rows.reduce((a,t)=>a+Math.abs(t.amount),0)>Number.MAX_SAFE_INTEGER-1e12)bad();
+    checkPayments(db.rows);
     for(const [m,v] of Object.entries(db.months)) {
       if(!validDate(m)||m.length!==7||!v||typeof v!=='object'||Array.isArray(v))bad();
       for(const [k,n] of Object.entries(v)){
@@ -630,6 +657,7 @@ function makeLedger() {
       const notice=source==='bank'?bankNotice(body,base):cardNotice(body,base,source==='bc',overseas);
       if(notice){
         add(source,notice.date,notice.time,notice.name,notice.amount,notice.reason);
+        if(overseas&&result.rows.length)result.rows[0].overseas=true;
         if(source==='bc'&&!notice.dated)result.undated=true;
         if(result.rows.length&&notice.after!==undefined)result.after=notice.after;
       }
@@ -771,6 +799,6 @@ function makeLedger() {
       return {t,dupe,warn:warn||'',selected:!dupe && !warn};
     });
   }
-  return {sources,cardKeys,barSize,affectsHold,cardCats,deposits,savingCats,schoolCats,icons,pad,today,shift,validDate,amountOK,clean,norm,sum,uid,blank,key,
+  return {sources,cardKeys,barSize,affectsHold,bcPayment,feeLabel,cardCats,deposits,savingCats,schoolCats,icons,pad,today,shift,validDate,amountOK,clean,norm,sum,uid,blank,key,
     categories,category,categoryLabel,groupName,subName,group,summary,validRow,checked,duplicate,momMemo,detect,parse,preview,bankHint,isDues,repairMarker,repairTable,validRepair,planRepair};
 }
